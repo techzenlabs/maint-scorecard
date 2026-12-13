@@ -75,9 +75,22 @@ repository, with that repository's paths in a configuration file instead of in t
   the original repository; the Python summed it, and summing it reproduces the stored share
   exactly. Only a sum below zero, which no share can be read from, refuses.
 - **A file lizard cannot be given leaves no reading.** lizard reads its file list one path per
-  line and skips a listed file it cannot open without a word. A code path holding a line break,
-  or one that is not in the export (git printed it as invalid UTF-8), would read as a file with no
-  functions, so both metrics have no reading instead.
+  line, skips a listed file it cannot open without a word, and prints each path in its CSV inside
+  quotes without escaping a quote in it. A code path holding a line break would read as a file
+  with no functions, and one holding a double quote would come back as a path it was not given,
+  so both leave the two metrics with no reading rather than refuse the whole run. So does a code
+  file missing from the export: one git printed as invalid UTF-8, or one an `export-ignore` in the
+  repository's `.git/info/attributes` dropped.
+- **The export ignores the tree's attributes.** `git archive` obeys the archived tree's own
+  `.gitattributes`, so a common `tests/** export-ignore` would drop code from the export and an
+  `export-subst` would rewrite a file. The export runs with `--worktree-attributes` and
+  `--git-dir` from its own empty directory, which git 2.56 reads attributes from instead, and with
+  `core.attributesFile=/dev/null`. Only `.git/info/attributes` still applies, and the guard above
+  catches what it drops.
+- **Hotspot candidates are the code files lizard was given.** The window's history names
+  documents, configuration and deleted files too; taking candidates from it let a zero
+  `hotspot_ccn` count them. With candidates from the tree's code files, every threshold has a
+  meaning at zero, so neither hotspot threshold is refused there.
 
 ## Slices
 

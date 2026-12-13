@@ -219,19 +219,14 @@ fn a_token_clone_exclusion_gives_its_reason() {
 }
 
 #[test]
-fn a_zero_hotspot_commit_count_or_lizard_timeout_is_refused() {
-    let got = refusal("[thresholds]\nhotspot_commits = 0\n");
-    assert!(
-        got.contains("thresholds.hotspot_commits must be at least 1"),
-        "{got}"
-    );
+fn a_zero_lizard_timeout_is_refused_and_zero_hotspot_thresholds_are_not() {
     let got = refusal("[thresholds]\nlizard_timeout_seconds = 0\n");
     assert!(
         got.contains("thresholds.lizard_timeout_seconds must be at least 1"),
         "{got}"
     );
     assert_eq!(
-        refusal("[thresholds]\nhotspot_commits = 1\nhotspot_ccn = 0\n"),
+        refusal("[thresholds]\nhotspot_commits = 0\nhotspot_ccn = 0\n"),
         "accepted"
     );
 }

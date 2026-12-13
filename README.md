@@ -70,7 +70,12 @@ that `product_lines` names (by default HTML, CSS, JS, TS and SQL). A commit is p
 it touches a product path that is not excluded.
 
 `complex_functions` and `hotspots` read [lizard](https://github.com/terryyin/lizard), run once
-per measurement over the code files of the commit's tree, exported to a temporary directory. The
+per measurement over the code files of the commit's tree, exported to a temporary directory.
+The export ignores the tree's own `.gitattributes` and the user's global attributes file, so an
+`export-ignore` or `export-subst` there does not change what is measured; an `export-ignore` in
+the repository's `.git/info/attributes` still applies, and a code file it drops leaves both metrics
+with no reading, as does a code path holding a line break or a double quote, which lizard's file
+list and CSV cannot carry. Only code files can be hotspots, however low the thresholds. The
 package carries lizard 1.24.1 on its `PATH`. Run outside the package without lizard installed,
 both metrics have no reading and the run has no `score`; a lizard that fails, or prints output
 that is not its CSV, refuses the run. `measure.json` records the version under
@@ -122,8 +127,7 @@ fixture_names = ["test_*", "Test*"]  # Python def and class names
 
 The thresholds are `large_file_lines` (1500), `history_days` (90), `window_lines` (10),
 `max_tree_bytes` (1 GiB), `complex_function_ccn` (10), `hotspot_commits` (50), `hotspot_ccn`
-(500) and `lizard_timeout_seconds` (1800). `hotspot_commits` and `lizard_timeout_seconds` must be
-at least 1.
+(500) and `lizard_timeout_seconds` (1800). `lizard_timeout_seconds` must be at least 1.
 
 Paths are globs: `*` stays inside one directory and `**` crosses them. An unknown key or an
 override naming no metric is refused, so a typo cannot fall back to a default. So are a band

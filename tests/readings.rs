@@ -321,16 +321,25 @@ fn a_hotspot_meets_both_thresholds_and_files_not_in_the_window_are_not_one() {
     ];
     let history =
         History::from_commits(90, &[&["src/a.rs", "src/b.rs"], &["src/a.rs", "src/b.rs"]]);
-    let tree = Tree::from_texts("0", 0, &[]);
+    let code = "fn f() {}\n";
+    let tree = Tree::from_texts(
+        "0",
+        0,
+        &[
+            ("src/a.rs", code),
+            ("src/b.rs", code),
+            ("src/quiet.rs", code),
+        ],
+    );
     let config = parsed("[thresholds]\nhotspot_commits = 2\nhotspot_ccn = 5\n");
     let facts = Facts::gather(&tree, &config, &history);
     assert_eq!(
-        hotspot_files(&facts, &functions, config.thresholds()),
+        hotspot_files(&tree, &config, &facts, &functions),
         ["src/a.rs"]
     );
     let config = parsed("[thresholds]\nhotspot_commits = 3\nhotspot_ccn = 5\n");
     assert_eq!(
-        hotspot_files(&facts, &functions, config.thresholds()),
+        hotspot_files(&tree, &config, &facts, &functions),
         Vec::<String>::new()
     );
 }

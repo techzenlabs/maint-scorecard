@@ -7,7 +7,7 @@ use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
-use common::{Repo, json, measure, metric};
+use common::{Repo, json, measure, measure_env, metric};
 use tempfile::TempDir;
 
 /// A Rust function whose cyclomatic complexity is `1 + branches`, and 3 lines per branch plus 3
@@ -203,6 +203,87 @@ fn a_code_path_lizard_cannot_be_given_leaves_no_reading() {
             .is_some_and(|r| r.contains("is in the tree but not in its export")),
         "{reason}"
     );
+
+    // lizard's CSV prints a path's quote unescaped, so the path would come back as another.
+    let mut repo = Repo::new();
+    repo.commit(&[("src/say\"hi\".rs", "fn a() {}\n")]);
+    let got = run(&repo, &config(&repo, ""), None);
+    let reason = metric(&got, "complex_functions")["reason"].clone();
+    assert!(
+        reason
+            .as_str()
+            .is_some_and(|r| r.contains("holds a double quote")),
+        "{reason}"
+    );
+
+    // The repository's own info/attributes still drops a file from the export.
+    let mut repo = Repo::new();
+    repo.commit(&[("src/a.rs", "fn a() {}\n")]);
+    std::fs::write(
+        repo.path().join(".git/info/attributes"),
+        "src/a.rs export-ignore\n",
+    )
+    .unwrap_or_else(|e| unreachable!("{e}"));
+    let got = run(&repo, &config(&repo, ""), None);
+    let reason = metric(&got, "complex_functions")["reason"].clone();
+    assert!(
+        reason
+            .as_str()
+            .is_some_and(|r| r.contains("is in the tree but not in its export")),
+        "{reason}"
+    );
+}
+
+#[test]
+fn a_file_the_trees_attributes_leave_out_of_an_archive_is_still_measured() {
+    let mut repo = Repo::new();
+    repo.commit(&[
+        (".gitattributes", "tests/** export-ignore\n"),
+        ("src/a.rs", &function("a", 1)),
+        ("tests/t.rs", &function("t", 11)),
+    ]);
+    let got = run(&repo, &config(&repo, ""), None);
+    let row = metric(&got, "complex_functions");
+    assert_eq!(
+        (&row["numerator"], &row["denominator"]),
+        (&36.into(), &42.into()),
+        "{row}"
+    );
+}
+
+#[test]
+fn the_users_global_attributes_do_not_change_the_export() {
+    let mut repo = Repo::new();
+    repo.commit(&[("src/a.rs", "fn a() {}\n")]);
+    let home = tempfile::tempdir().unwrap_or_else(|e| unreachable!("tempdir: {e}"));
+    let attributes = home.path().join("attributes");
+    std::fs::write(&attributes, "*.rs export-ignore\n").unwrap_or_else(|e| unreachable!("{e}"));
+    let global = home.path().join("gitconfig");
+    let text = format!("[core]\n\tattributesFile = {}\n", attributes.display());
+    std::fs::write(&global, text).unwrap_or_else(|e| unreachable!("{e}"));
+    let env = [("GIT_CONFIG_GLOBAL", global.as_os_str())];
+    let (output, file, _keep) = measure_env(repo.path(), &[], &env);
+    assert!(output.status.success(), "{output:?}");
+    let got = json(&file);
+    assert_eq!(metric(&got, "complex_functions")["denominator"], 1, "{got}");
+}
+
+#[test]
+fn only_code_files_in_the_tree_can_be_hotspots() {
+    let mut repo = Repo::new();
+    for n in 0..3 {
+        repo.commit(&[
+            ("README.md", &format!("{n}\n")),
+            ("gone.rs", &format!("fn g() {{}}\n// {n}\n")),
+            ("src/b.rs", &format!("{}// {n}\n", function("b", 1))),
+        ]);
+    }
+    repo.git(&["rm", "-q", "gone.rs"]);
+    repo.commit(&[]);
+    let text = "[thresholds]\nhotspot_commits = 3\nhotspot_ccn = 0\n";
+    let got = run(&repo, &config(&repo, text), None);
+    assert_eq!(got["hotspot_files"], serde_json::json!(["src/b.rs"]));
+    assert_eq!(metric(&got, "hotspots")["value"], 1.0);
 }
 
 #[test]

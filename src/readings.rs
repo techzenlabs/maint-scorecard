@@ -158,9 +158,7 @@ pub fn read(metric: Metric, inputs: &Inputs<'_>) -> Result<Reading, Refusal> {
         Metric::LargeFiles => large_files(facts, config.thresholds().large_file_lines),
         Metric::Hotspots => match functions(inputs)? {
             Ok(functions) => {
-                Reading::count(len(
-                    hotspot_files(facts, functions, config.thresholds()).len()
-                ))
+                Reading::count(len(hotspot_files(tree, config, facts, functions).len()))
             }
             Err(missing) => missing,
         },
@@ -212,23 +210,29 @@ fn complex_functions(functions: &[Function], threshold: u64) -> Result<Reading, 
     Ok(Reading::share(sum(true)?, sum(false)?, 100.0))
 }
 
-/// The files the window's commits changed at least `hotspot_commits` times whose functions sum
-/// to a cyclomatic complexity of at least `hotspot_ccn`, sorted.
+/// The code files the window's commits changed at least `hotspot_commits` times whose functions
+/// sum to a cyclomatic complexity of at least `hotspot_ccn`, sorted. Only the code files lizard
+/// was given are candidates, so neither a zero threshold nor a busy document or deleted file
+/// makes a hotspot of something that is not code in the tree.
 #[must_use]
 pub fn hotspot_files(
+    tree: &Tree,
+    config: &Config,
     facts: &Facts,
     functions: &[Function],
-    thresholds: &Thresholds,
 ) -> Vec<String> {
+    let Thresholds {
+        hotspot_commits,
+        hotspot_ccn,
+        ..
+    } = *config.thresholds();
     let ccn = lizard::ccn_by_path(functions);
-    let mut files: Vec<String> = facts
-        .touches
-        .iter()
-        .filter(|&(path, &commits)| {
-            commits >= thresholds.hotspot_commits
-                && ccn.get(path.as_str()).copied().unwrap_or(0) >= thresholds.hotspot_ccn
+    let mut files: Vec<String> = select(tree, config, &config.paths().code)
+        .filter(|&path| {
+            facts.touches.get(path).copied().unwrap_or(0) >= hotspot_commits
+                && ccn.get(path).copied().unwrap_or(0) >= hotspot_ccn
         })
-        .map(|(path, _)| path.clone())
+        .map(str::to_owned)
         .collect();
     files.sort_unstable();
     files

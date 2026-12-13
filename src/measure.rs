@@ -212,7 +212,7 @@ pub fn measure_tree(
         absolute: absolute(tree, config),
         token_clone_groups,
         hotspot_files: functions
-            .map(|f| readings::hotspot_files(&facts, f, config.thresholds()))
+            .map(|f| readings::hotspot_files(tree, config, &facts, f))
             .unwrap_or_default(),
         files: file_facts(&facts, functions),
         config: config.to_toml()?,

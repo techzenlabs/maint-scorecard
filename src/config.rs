@@ -401,13 +401,8 @@ impl TryFrom<Written> for Config {
                 thresholds.window_lines
             ));
         }
-        for (key, value) in [
-            ("hotspot_commits", thresholds.hotspot_commits),
-            ("lizard_timeout_seconds", thresholds.lizard_timeout_seconds),
-        ] {
-            if value == 0 {
-                return Err(format!("thresholds.{key} must be at least 1"));
-            }
+        if thresholds.lizard_timeout_seconds == 0 {
+            return Err("thresholds.lizard_timeout_seconds must be at least 1".into());
         }
         Ok(config)
     }
@@ -426,9 +421,9 @@ impl Config {
     ///
     /// Refuses TOML that does not parse, an unknown key, an invalid glob, an override naming no
     /// metric, a band with no finite nonzero width, a weight above [`MAX_WEIGHT`], a threshold
-    /// outside its range (a zero `hotspot_commits` or `lizard_timeout_seconds` among them),
-    /// token-clone settings outside their bounds, and a token-clone exclusion that is not one
-    /// `.rs` or `.py` file inside the scope or that gives no reason.
+    /// outside its range (a zero `lizard_timeout_seconds` among them), token-clone settings outside
+    /// their bounds, and a token-clone exclusion that is not one `.rs` or `.py` file inside the
+    /// scope or that gives no reason.
     pub fn parse(text: &str, origin: &str) -> Result<Self, Refusal> {
         toml::from_str(text).map_err(|error| Refusal::Config {
             origin: origin.to_owned(),

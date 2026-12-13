@@ -128,18 +128,18 @@ fn run(disk: &Disk<'_>, files: &[&str], timeout: Duration) -> Result<Outcome, Re
         }
         Err(refusal) => return Err(refusal),
     };
-    // lizard reads its file list one path per line, so a path holding a line break cannot be
-    // named in it.
-    if let Some(path) = files.iter().find(|path| has_line_break(path)) {
-        return Ok(unread(format!(
-            "{path:?} holds a line break, which lizard's file list cannot carry"
-        )));
+    if let Some((path, why)) = files
+        .iter()
+        .find_map(|path| unlistable(path).map(|w| (path, w)))
+    {
+        return Ok(unread(format!("{path:?} holds {why}")));
     }
     let Some(dir) = disk.tree_dir()? else {
         return Ok(unread("the tree is not on disk for lizard to read".into()));
     };
     // lizard skips a listed file it cannot open without a word, which would read as a file with
-    // no functions. A path git printed that is not valid UTF-8 is one such file.
+    // no functions. A path git printed that is not valid UTF-8 is one such file; one that an
+    // `export-ignore` in the repository's own `info/attributes` drops from the export is another.
     let mut source_bytes: u64 = 0;
     for path in files {
         match std::fs::symlink_metadata(dir.join(path)) {
@@ -159,6 +159,19 @@ fn run(disk: &Disk<'_>, files: &[&str], timeout: Duration) -> Result<Outcome, Re
     };
     let functions = analyse(dir, files, limits)?;
     Ok(Outcome::Read { version, functions })
+}
+
+/// Why `path` cannot go to lizard and come back, if it cannot. lizard reads its file list one
+/// path per line, so a line break cannot be named in it; its CSV quotes each path without
+/// escaping a quote inside it, so a `"` comes back as a path it was not given.
+fn unlistable(path: &str) -> Option<&'static str> {
+    if has_line_break(path) {
+        Some("a line break, which lizard's file list cannot carry")
+    } else if path.contains('"') {
+        Some("a double quote, which lizard's CSV cannot carry")
+    } else {
+        None
+    }
 }
 
 fn analyse(dir: &Path, files: &[&str], limits: Limits) -> Result<Vec<Function>, Refusal> {
