@@ -47,8 +47,17 @@ fn a_short_row_is_refused() {
     let got = read("1,1,5,0,1,\"a@1-1@a.rs\",\"a.rs\",\"a\",\"a\"\n", &["a.rs"]);
     assert!(
         got.as_ref()
-            .is_err_and(|e| e.contains("a row with fewer than 10 fields")),
+            .is_err_and(|e| e.contains("a row with 9 fields, not 11")),
         "{got:?}"
+    );
+    let ten = read(
+        "1,1,5,0,1,\"a@1-1@a.rs\",\"a.rs\",\"a\",\"a\",1\n",
+        &["a.rs"],
+    );
+    assert!(
+        ten.as_ref()
+            .is_err_and(|e| e.contains("a row with 10 fields, not 11")),
+        "{ten:?}"
     );
     let blank = read(
         "1,1,5,0,1,\"a@1-1@a.rs\",\"a.rs\",\"a\",\"a\",1,1\n\n",
@@ -58,11 +67,28 @@ fn a_short_row_is_refused() {
 }
 
 #[test]
+fn a_row_with_fields_after_the_end_line_is_refused() {
+    let got = read(
+        "1,1,5,0,1,\"a@1-1@a.rs\",\"a.rs\",\"a\",\"a\",1,1,EXTRA\n",
+        &["a.rs"],
+    );
+    assert!(
+        got.as_ref()
+            .is_err_and(|e| e.contains("a row with 12 fields, not 11")),
+        "{got:?}"
+    );
+}
+
+#[test]
 fn a_count_that_is_not_a_number_is_refused() {
     for row in [
         "x,1,5,0,1,\"a@1-1@a.rs\",\"a.rs\",\"a\",\"a\",1,1\n",
         "1,-1,5,0,1,\"a@1-1@a.rs\",\"a.rs\",\"a\",\"a\",1,1\n",
+        "1,1,x,0,1,\"a@1-1@a.rs\",\"a.rs\",\"a\",\"a\",1,1\n",
+        "1,1,5,x,1,\"a@1-1@a.rs\",\"a.rs\",\"a\",\"a\",1,1\n",
+        "1,1,5,0,x,\"a@1-1@a.rs\",\"a.rs\",\"a\",\"a\",1,1\n",
         "1,1,5,0,1,\"a@1-1@a.rs\",\"a.rs\",\"a\",\"a\",one,1\n",
+        "1,1,5,0,1,\"a@1-1@a.rs\",\"a.rs\",\"a\",\"a\",1,x\n",
     ] {
         let got = read(row, &["a.rs"]);
         assert!(

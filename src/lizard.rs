@@ -29,8 +29,9 @@ const VERSION_LIMITS: Limits = Limits {
 /// ordinary paths print tens of bytes per byte of source; the floor covers a small tree.
 const OUTPUT_PER_SOURCE_BYTE: u64 = 64;
 const OUTPUT_FLOOR: u64 = 16 * 1024 * 1024;
-/// The fields a row must have to hold every one read: the start line is the tenth.
-const FIELDS: usize = 10;
+/// The fields lizard 1.24.1 prints per function: NLOC, CCN, tokens, parameters, length,
+/// location, path, name, long name, start line and end line.
+const FIELDS: usize = 11;
 
 /// One function as lizard reports it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -215,20 +216,37 @@ pub fn malformed(detail: &str) -> Refusal {
 ///
 /// # Errors
 ///
-/// Refuses a row with too few fields, a count that is not a number, and a path lizard was not
-/// given: each is output this parser misread or lizard should not have printed.
+/// Refuses a row without exactly [`FIELDS`] fields, a count that is not a number, and a path
+/// lizard was not given: each is output this parser misread or lizard should not have printed.
 pub fn parse(out: &str, listed: &BTreeSet<&str>) -> Result<Vec<Function>, Refusal> {
     let mut functions = Vec::new();
     for record in records(out) {
         let shown = || record.join(",");
-        let [nloc, ccn, _, _, _, _, path, name, _, start, ..] = record.as_slice() else {
+        let [
+            nloc,
+            ccn,
+            tokens,
+            parameters,
+            length,
+            _,
+            path,
+            name,
+            _,
+            start,
+            end,
+        ] = record.as_slice()
+        else {
             return Err(malformed(&format!(
-                "a row with fewer than {FIELDS} fields: {}",
+                "a row with {} fields, not {FIELDS}: {}",
+                record.len(),
                 shown()
             )));
         };
         let not_a_number = || malformed(&format!("a count that is not a number: {}", shown()));
         let number = |field: &str| field.parse::<u64>().map_err(|_| not_a_number());
+        for unread in [tokens, parameters, length, end] {
+            number(unread)?;
+        }
         let path = path.strip_prefix("./").unwrap_or(path);
         if !listed.contains(path) {
             return Err(malformed(&format!("a path it was not given: {path}")));

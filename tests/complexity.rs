@@ -172,7 +172,15 @@ fn lizard_output_that_is_not_its_csv_is_refused() {
     let (_keep, path) = stand_in("echo 'not,csv'");
     let stderr = refusal(&repo, &path);
     assert!(
-        stderr.contains("lizard printed a row with fewer than 10 fields: not,csv"),
+        stderr.contains("lizard printed a row with 2 fields, not 11: not,csv"),
+        "{stderr}"
+    );
+
+    let row = "1,1,5,0,1,\"a@1-1@src/a.rs\",\"src/a.rs\",\"a\",\"a\",1,1,EXTRA";
+    let (_keep, path) = stand_in(&format!("echo '{row}'"));
+    let stderr = refusal(&repo, &path);
+    assert!(
+        stderr.contains("lizard printed a row with 12 fields, not 11"),
         "{stderr}"
     );
 }
