@@ -230,3 +230,15 @@ fn a_zero_lizard_timeout_is_refused_and_zero_hotspot_thresholds_are_not() {
         "accepted"
     );
 }
+
+#[test]
+fn deserializing_directly_checks_the_lizard_timeout() {
+    let text = "[thresholds]\nlizard_timeout_seconds = 0\n";
+    let got = toml::from_str::<Config>(text).map(|_| ());
+    assert!(
+        got.as_ref().is_err_and(|e| e
+            .to_string()
+            .contains("thresholds.lizard_timeout_seconds must be at least 1")),
+        "{got:?}"
+    );
+}
