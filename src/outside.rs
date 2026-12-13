@@ -289,7 +289,7 @@ fn fields<const N: usize>(text: &str, separator: char) -> Option<[i64; N]> {
     parsed?.try_into().ok()
 }
 
-/// Days since 1970-01-01 of a proleptic Gregorian date.
+/// Days since 1970-01-01 of a calendar date, with leap years as the modern calendar counts them.
 fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
     let year = if month <= 2 { year - 1 } else { year };
     let era = year.div_euclid(400);
@@ -432,7 +432,7 @@ fn vulture(dir: &Path, settings: &Orphans) -> Result<Option<u64>, Refusal> {
     Ok(Some(found))
 }
 
-/// Each recipe's name and its `just --dump` record serialized as Python's `json.dumps` writes it,
+/// Each recipe's name and its `just --dump` record written as Python's `json.dumps` writes it,
 /// so a name is searched for in the same text the series this was ported from searched.
 fn recipes(dir: &Path, justfile: &str) -> Result<Option<Vec<(String, String)>>, Refusal> {
     let path = dir.join(justfile);

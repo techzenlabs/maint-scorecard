@@ -421,7 +421,7 @@ fn a_script_is_referenced_by_its_file_name_or_an_import_of_its_stem() {
 }
 
 #[test]
-fn a_recipe_record_is_serialized_as_python_writes_json() {
+fn a_recipe_record_is_written_as_python_writes_json() {
     let value = serde_json::json!({"b": [1, true, null], "a": "é\t\"\\\u{1f600}~\u{7f}"});
     let mut out = String::new();
     python_json(&value, &mut out);
