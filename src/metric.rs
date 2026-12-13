@@ -1,0 +1,139 @@
+//! The metrics: each one's id, what it counts and its default band.
+//!
+//! The default bands are judgment: they put a mid-sized repository's values where improvement
+//! moves the number. Read a series' trend, never compare the absolute score across repositories.
+//! A repository moves a band in its configuration, and doing so starts a new series.
+
+use crate::config::Band;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Metric {
+    WindowClones,
+    LargeFiles,
+    IssueCitations,
+    ConfigComments,
+    DocWords,
+    AgentFileWords,
+    StaleDocPaths,
+    ToolingRatio,
+    ProcessCommits,
+    Suppressions,
+}
+
+impl Metric {
+    /// In the order a measurement reports them.
+    pub const ALL: [Self; 10] = [
+        Self::WindowClones,
+        Self::LargeFiles,
+        Self::IssueCitations,
+        Self::ConfigComments,
+        Self::DocWords,
+        Self::AgentFileWords,
+        Self::StaleDocPaths,
+        Self::ToolingRatio,
+        Self::ProcessCommits,
+        Self::Suppressions,
+    ];
+
+    /// The id a configuration and a measurement name the metric by.
+    #[must_use]
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::WindowClones => "window_clones",
+            Self::LargeFiles => "large_files",
+            Self::IssueCitations => "issue_citations",
+            Self::ConfigComments => "config_comments",
+            Self::DocWords => "doc_words",
+            Self::AgentFileWords => "agent_file_words",
+            Self::StaleDocPaths => "stale_doc_paths",
+            Self::ToolingRatio => "tooling_ratio",
+            Self::ProcessCommits => "process_commits",
+            Self::Suppressions => "suppressions",
+        }
+    }
+
+    #[must_use]
+    pub fn from_id(id: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|metric| metric.id() == id)
+    }
+
+    /// The metric's number in the scorecard it was ported from (D1 to D18), kept so a history
+    /// recorded there can be read against this one.
+    #[must_use]
+    pub const fn origin(self) -> &'static str {
+        match self {
+            Self::WindowClones => "D2",
+            Self::LargeFiles => "D4",
+            Self::IssueCitations => "D6",
+            Self::ConfigComments => "D7",
+            Self::DocWords => "D8",
+            Self::AgentFileWords => "D9",
+            Self::StaleDocPaths => "D10",
+            Self::ToolingRatio => "D11",
+            Self::ProcessCommits => "D14",
+            Self::Suppressions => "D17",
+        }
+    }
+
+    /// What the metric counts, and the unit of its value.
+    #[must_use]
+    pub const fn definition(self) -> &'static str {
+        match self {
+            Self::WindowClones => {
+                "% of lines, per configured language family, inside a whitespace-normalized \
+                 window that repeats"
+            }
+            Self::LargeFiles => {
+                "% of nonblank sized-file lines in files over the large-file threshold"
+            }
+            Self::IssueCitations => {
+                "% of code comment lines citing an issue number (# and one to five digits)"
+            }
+            Self::ConfigComments => "comment lines per other nonblank line in build configuration",
+            Self::DocWords => "words in current-state documentation",
+            Self::AgentFileWords => "words in the files every agent session loads",
+            Self::StaleDocPaths => {
+                "% of backticked repository paths in current-state documentation that do not exist"
+            }
+            Self::ToolingRatio => "nonblank tooling lines per product line",
+            Self::ProcessCommits => "% of the window's commits that touch no product path",
+            Self::Suppressions => {
+                "#[allow(, # noqa and type: ignore per 10,000 nonblank code lines"
+            }
+        }
+    }
+
+    /// What a rising value is a sign of.
+    #[must_use]
+    pub const fn catches(self) -> &'static str {
+        match self {
+            Self::WindowClones => "copies outside the code",
+            Self::LargeFiles => "files too big to hold in your head",
+            Self::IssueCitations => "comments narrating history",
+            Self::ConfigComments => "configuration buried in prose",
+            Self::DocWords => "prose nobody can keep true",
+            Self::AgentFileWords => "per-session reading cost",
+            Self::StaleDocPaths => "documentation rot",
+            Self::ToolingRatio => "tooling outgrowing the product",
+            Self::ProcessCommits => "effort spent on process",
+            Self::Suppressions => "findings silenced, not fixed",
+        }
+    }
+
+    #[must_use]
+    pub const fn default_band(self) -> Band {
+        let (green, red, weight) = match self {
+            Self::WindowClones => (5.0, 25.0, 5),
+            Self::LargeFiles => (15.0, 70.0, 6),
+            Self::IssueCitations => (2.0, 20.0, 5),
+            Self::ConfigComments => (0.3, 2.5, 4),
+            Self::DocWords => (60_000.0, 400_000.0, 3),
+            Self::AgentFileWords => (1_000.0, 5_000.0, 2),
+            Self::StaleDocPaths => (1.0, 10.0, 3),
+            Self::ToolingRatio => (0.25, 1.25, 5),
+            Self::ProcessCommits => (15.0, 50.0, 4),
+            Self::Suppressions => (3.0, 15.0, 1),
+        };
+        Band { green, red, weight }
+    }
+}
