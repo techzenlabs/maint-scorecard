@@ -133,10 +133,10 @@ fn css_fetches(text: &str) -> Vec<String> {
     found
 }
 
-/// Every reference in `page` a browser would load on opening it, read by an HTML5 parser: a
-/// `src`, `data`, `poster` or `background` attribute anywhere, each `srcset` candidate, an
-/// `href` on anything but a link (`a`, `area`), `url(...)` and `@import` in a `style` element or
-/// attribute, and a `<meta http-equiv=refresh>`. A fragment and a `data:` URI load nothing.
+/// Parses `page` as HTML5 and lists what a browser would request when opening it: any `src`,
+/// `data`, `poster` or `background` attribute; every `srcset` candidate; `href` on elements
+/// other than the hyperlinks `a` and `area`; CSS `url(...)` and `@import`, whether in `<style>`
+/// or a `style` attribute; and a refresh `<meta>`. Fragments and `data:` URIs are not requests.
 fn fetches(page: &str) -> Vec<String> {
     let doc = Html::parse_document(page);
     let mut found = Vec::new();
@@ -267,8 +267,8 @@ fn every_string_from_a_run_reaches_the_page_as_text() {
     let doc = Html::parse_document(&page);
     assert_eq!(scripts(&page), Vec::<String>::new());
     assert_eq!(fetches(&page), Vec::<String>::new());
-    // The page's one `b` is the score tile's; the run name's `<b>` is text.
-    assert!(select(&doc, "img").is_empty() && select(&doc, "b").len() == 1);
+    // The run name's `<b>` reaches the page as text, not as an element.
+    assert!(select(&doc, "img").is_empty() && select(&doc, "b").is_empty());
     let text: String = doc.root_element().text().collect();
     for wanted in ["rev", "missing", "id", "reason", "src/f"] {
         assert!(text.contains(&hostile(wanted)), "{wanted} is shown as text");
@@ -298,7 +298,7 @@ fn runs_under_different_configurations_are_never_joined_by_one_line() {
     assert_eq!(within(band, "line.series-start").len(), 2);
     let text: String = doc.root_element().text().collect();
     assert!(
-        text.contains("Series 3: 1 runs from 2026-01-05, the same configuration as series 1"),
+        text.contains("Series 3: 1 run starting 2026-01-05; configuration identical to series 1"),
         "{text}"
     );
 }
@@ -574,6 +574,87 @@ fn a_run_whose_fields_are_malformed_is_refused() {
     assert!(got.contains("green and red are the same"), "{got}");
     runs.add_text("1", "{");
     assert!(runs.render().is_err());
+}
+
+#[test]
+fn a_metric_id_recorded_twice_in_one_run_is_refused() {
+    let runs = Runs::new();
+    let mut value = run(1, Some(80.0), CONFIG_A);
+    let row = value["metrics"][0].clone();
+    value["metrics"] = json!([row.clone(), row]);
+    runs.add("1", &value);
+    let got = runs.render().err().unwrap_or_default();
+    assert!(got.contains("metric large_files appears twice"), "{got}");
+}
+
+#[test]
+fn a_measure_json_that_is_not_a_regular_file_is_refused() {
+    let runs = Runs::new();
+    std::fs::create_dir_all(runs.path().join("1/measure.json"))
+        .unwrap_or_else(|e| unreachable!("mkdir: {e}"));
+    let got = runs.render().err().unwrap_or_default();
+    assert!(got.contains("is not a regular file"), "{got}");
+}
+
+/// A named pipe as `measure.json` is refused without opening it: opening one blocks until a
+/// writer appears, so the binary runs under a deadline and is killed if it passes.
+#[test]
+fn a_measure_json_that_is_a_named_pipe_is_refused_without_blocking() {
+    let runs = Runs::new();
+    let dir = runs.path().join("1");
+    std::fs::create_dir_all(&dir).unwrap_or_else(|e| unreachable!("mkdir: {e}"));
+    let made = Command::new("mkfifo")
+        .arg(dir.join("measure.json"))
+        .status()
+        .unwrap_or_else(|e| unreachable!("mkfifo: {e}"));
+    assert!(made.success(), "mkfifo failed");
+    let out = tempfile::tempdir().unwrap_or_else(|e| unreachable!("tempdir: {e}"));
+    let mut child = Command::new(BIN)
+        .arg("report")
+        .arg("--runs")
+        .arg(runs.path())
+        .arg("--out")
+        .arg(out.path().join("report.html"))
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap_or_else(|e| unreachable!("spawn: {e}"));
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    let status = loop {
+        if let Some(status) = child
+            .try_wait()
+            .unwrap_or_else(|e| unreachable!("wait: {e}"))
+        {
+            break Some(status);
+        }
+        if std::time::Instant::now() > deadline {
+            child.kill().unwrap_or_else(|e| unreachable!("kill: {e}"));
+            child.wait().unwrap_or_else(|e| unreachable!("wait: {e}"));
+            break None;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    };
+    let done = child
+        .wait_with_output()
+        .unwrap_or_else(|e| unreachable!("output: {e}"));
+    let stderr = String::from_utf8_lossy(&done.stderr);
+    assert!(
+        status.is_some_and(|s| !s.success()) && stderr.contains("is not a regular file"),
+        "status {status:?}, stderr {stderr}"
+    );
+}
+
+#[test]
+fn a_series_of_one_run_says_one_run() {
+    let runs = Runs::new();
+    runs.add("1", &run(1, Some(80.0), CONFIG_A));
+    let text: String = Html::parse_document(&runs.page())
+        .root_element()
+        .text()
+        .collect();
+    assert!(text.contains("Built from 1 run covering"), "{text}");
+    assert!(text.contains("grouped into 1 series"), "{text}");
+    assert!(text.contains("Series 1: 1 run starting"), "{text}");
 }
 
 #[test]

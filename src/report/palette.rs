@@ -1,9 +1,11 @@
-//! The page's colours, light and dark, and the pairs its text and marks are drawn in.
+//! Colour tables for the light and dark schemes, and the foreground/background pairs that must
+//! stay legible.
 //!
-//! The CSS is built from these tables, and a test reads the same tables to hold every text pair
-//! at 4.5:1 or more and every mark pair at 3:1 or more, in both schemes.
+//! The stylesheet's custom properties are generated from [`SCHEMES`]; a test walks the same
+//! tables and requires 4.5:1 for each pair in [`TEXT_PAIRS`] and 3:1 for each pair in
+//! [`MARK_PAIRS`], in either scheme.
 
-/// One colour scheme: each CSS custom property's name and its `#rrggbb` value.
+/// A colour scheme: custom property names mapped to `#rrggbb` values.
 #[derive(Debug)]
 pub struct Scheme {
     pub name: &'static str,
@@ -20,71 +22,81 @@ impl Scheme {
     }
 }
 
-/// `surface` is the page, `raised` a tile, `ink` and `ink2` the two text inks, `rule` a grid
-/// line, `s1` the series' line and dots. `q0` to `q4` shade a treemap cell by its commits, and
-/// `t0` to `t4` are the label inks drawn on them.
+/// Property roles: `surface` is the page background and `raised` the summary box behind the
+/// score; `ink` is body text and `ink2` secondary text, axis labels and the outline around
+/// every treemap rectangle and legend chip; `rule` draws table borders and chart guides; `s1`
+/// draws the trend lines and points. `heat0` (fewest commits) to `heat4` (most) fill treemap
+/// rectangles, and `on0` to `on4` are the label colours used on top of each.
 pub const SCHEMES: [Scheme; 2] = [
     Scheme {
         name: "light",
         colours: &[
             ("surface", "#ffffff"),
-            ("raised", "#f4f4f3"),
-            ("ink", "#191919"),
-            ("ink2", "#575757"),
-            ("rule", "#d9d9d6"),
-            ("s1", "#2370cd"),
-            ("q0", "#ebebe8"),
-            ("q1", "#9dc8f7"),
-            ("q2", "#519ced"),
-            ("q3", "#1b64be"),
-            ("q4", "#0e3d7e"),
-            ("t0", "#191919"),
-            ("t1", "#191919"),
-            ("t2", "#191919"),
-            ("t3", "#ffffff"),
-            ("t4", "#ffffff"),
+            ("raised", "#f2f4f7"),
+            ("ink", "#1b1f24"),
+            ("ink2", "#4f5661"),
+            ("rule", "#c9ced6"),
+            ("s1", "#1f6fbf"),
+            ("heat0", "#e8eef4"),
+            ("heat1", "#b3cde6"),
+            ("heat2", "#6a9fd1"),
+            ("heat3", "#2f6ca8"),
+            ("heat4", "#173e66"),
+            ("on0", "#1b1f24"),
+            ("on1", "#1b1f24"),
+            ("on2", "#1b1f24"),
+            ("on3", "#ffffff"),
+            ("on4", "#ffffff"),
         ],
     },
     Scheme {
         name: "dark",
         colours: &[
-            ("surface", "#191919"),
-            ("raised", "#252525"),
-            ("ink", "#efefef"),
-            ("ink2", "#b4b4b0"),
-            ("rule", "#3d3d3b"),
-            ("s1", "#519ced"),
-            ("q0", "#2e2e2d"),
-            ("q1", "#0e3d7e"),
-            ("q2", "#1757ac"),
-            ("q3", "#6aabf1"),
-            ("q4", "#b6d5f8"),
-            ("t0", "#efefef"),
-            ("t1", "#ffffff"),
-            ("t2", "#ffffff"),
-            ("t3", "#191919"),
-            ("t4", "#191919"),
+            ("surface", "#16181c"),
+            ("raised", "#22262c"),
+            ("ink", "#eceff3"),
+            ("ink2", "#b0b7c1"),
+            ("rule", "#3b414a"),
+            ("s1", "#5ea3e6"),
+            ("heat0", "#2a2f36"),
+            ("heat1", "#1d3f63"),
+            ("heat2", "#275f96"),
+            ("heat3", "#6aa6dd"),
+            ("heat4", "#b9d6f1"),
+            ("on0", "#eceff3"),
+            ("on1", "#ffffff"),
+            ("on2", "#ffffff"),
+            ("on3", "#16181c"),
+            ("on4", "#16181c"),
         ],
     },
 ];
 
-/// Every (text, background) pair the page draws text in.
+/// (foreground, background) for every place the page sets text.
 pub const TEXT_PAIRS: [(&str, &str); 9] = [
     ("ink", "surface"),
     ("ink2", "surface"),
     ("ink", "raised"),
     ("ink2", "raised"),
-    ("t0", "q0"),
-    ("t1", "q1"),
-    ("t2", "q2"),
-    ("t3", "q3"),
-    ("t4", "q4"),
+    ("on0", "heat0"),
+    ("on1", "heat1"),
+    ("on2", "heat2"),
+    ("on3", "heat3"),
+    ("on4", "heat4"),
 ];
 
-/// Every (mark, background) pair a chart's data is drawn in.
-pub const MARK_PAIRS: [(&str, &str); 2] = [("s1", "surface"), ("ink", "surface")];
+/// (mark, background) for every non-text element that carries data: trend lines and points, the
+/// dashed series and threshold rules, and the outline that separates a pale treemap rectangle
+/// or legend chip from the page.
+pub const MARK_PAIRS: [(&str, &str); 4] = [
+    ("s1", "surface"),
+    ("s1", "raised"),
+    ("ink", "surface"),
+    ("ink2", "surface"),
+];
 
-/// The CSS custom properties of every scheme, light first and dark under `prefers-color-scheme`.
+/// Custom property declarations: the light scheme on `:root`, the dark one inside a
+/// `prefers-color-scheme: dark` media query.
 #[must_use]
 pub fn css() -> String {
     let declare = |scheme: &Scheme| {

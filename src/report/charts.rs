@@ -1,13 +1,13 @@
-//! The charts over time: the score by run, and each metric by run between its green and red.
+//! Time charts: the overall score per run, and one small panel per metric scaled to its bounds.
 //!
-//! Across is the runs in order, one even step apart. A line joins consecutive runs of one series
-//! only, so it breaks where a value is missing and where a new series starts, and a dashed rule
-//! marks each series' start after the first.
+//! The horizontal axis is run order with equal spacing. A polyline only connects neighbouring
+//! runs that belong to the same series and both have a value; each series boundary gets a
+//! dashed vertical rule.
 
 use super::runs::Run;
 use super::{count, esc, number, shown, text_width};
 
-/// The x of each of `n` runs across `width` from `left`; one run sits in the middle.
+/// Horizontal positions for `n` runs spread over `width` starting at `left`; a lone run is centred.
 fn x_positions(n: usize, left: f64, width: f64) -> Vec<f64> {
     if n <= 1 {
         return vec![left + width / 2.0];
@@ -17,7 +17,8 @@ fn x_positions(n: usize, left: f64, width: f64) -> Vec<f64> {
         .collect()
 }
 
-/// Runs of consecutive points of one series that each have a value: the stretches a line joins.
+/// Splits the runs into maximal unbroken pieces (same series, every value present), each one
+/// polyline.
 fn stretches(runs: &[Run], value: impl Fn(&Run) -> Option<f64>) -> Vec<Vec<(usize, f64)>> {
     let mut out: Vec<Vec<(usize, f64)>> = Vec::new();
     let mut current: Vec<(usize, f64)> = Vec::new();
@@ -38,7 +39,7 @@ fn stretches(runs: &[Run], value: impl Fn(&Run) -> Option<f64>) -> Vec<Vec<(usiz
 fn polylines(stretches: &[Vec<(usize, f64)>], x: &[f64], y: impl Fn(f64) -> f64) -> String {
     let mut out = String::new();
     for stretch in stretches.iter().filter(|stretch| stretch.len() > 1) {
-        out.push_str("<polyline class=\"line\" points=\"");
+        out.push_str("<polyline class=\"trend\" points=\"");
         for (n, &(i, v)) in stretch.iter().enumerate() {
             let gap = if n == 0 { "" } else { " " };
             put!(out, "{gap}{:.1},{:.1}", x[i], y(v));
@@ -48,8 +49,8 @@ fn polylines(stretches: &[Vec<(usize, f64)>], x: &[f64], y: impl Fn(f64) -> f64)
     out
 }
 
-/// A dashed rule halfway between the last run of one series and the first of the next, and,
-/// when `labelled`, the new series' number beside it.
+/// A dashed vertical rule midway between each pair of neighbouring runs that differ in series,
+/// optionally labelled with the number of the series that begins there.
 fn series_starts(runs: &[Run], x: &[f64], top: f64, bottom: f64, labelled: bool) -> String {
     let mut out = String::new();
     for index in 1..runs.len() {
@@ -75,8 +76,8 @@ fn series_starts(runs: &[Run], x: &[f64], top: f64, bottom: f64, labelled: bool)
     out
 }
 
-/// The date under every `step`th run counted back from the last, `step` the fewest runs apart
-/// that keep the widest date clear of the next.
+/// Date labels along the bottom. The newest run is always labelled; going back from it, every
+/// `step`th run is labelled, with `step` the smallest stride that keeps labels from overlapping.
 fn date_ticks(runs: &[Run], x: &[f64], width: f64, baseline: f64) -> String {
     let room = runs
         .iter()
@@ -102,76 +103,99 @@ fn date_ticks(runs: &[Run], x: &[f64], width: f64, baseline: f64) -> String {
     out
 }
 
-/// The score at each run, 0 to 100, a run that withheld its score left out.
+/// Overall score per run on a fixed 0 to 100 scale; runs without a full score get no point.
 pub fn score_chart(runs: &[Run]) -> String {
-    let (w, h, left, right, top, bottom) = (720.0, 250.0, 48.0, 48.0, 28.0, 28.0);
-    let x = x_positions(runs.len(), left, w - left - right);
-    let y = |v: f64| top + (100.0 - v.clamp(0.0, 100.0)) * (h - top - bottom) / 100.0;
+    let Frame {
+        width,
+        height,
+        margin,
+        pad,
+    } = SCORE_FRAME;
+    let x = x_positions(runs.len(), margin, width - 2.0 * margin);
+    let y = |v: f64| pad + (100.0 - v.clamp(0.0, 100.0)) * (height - 2.0 * pad) / 100.0;
     let scored = runs.iter().filter(|run| run.score.is_some()).count();
     let latest = runs.last().and_then(|run| run.score);
     let label = format!(
-        "Score by run, 0 to 100: {} runs in {} series, {scored} with a score; the latest {}. \
-         The table after the chart lists every run.",
+        "Line chart of the overall score, 0 to 100, over {} runs in {} series; {scored} runs \
+         have a score and the newest is {}. Every run is listed in the table below.",
         runs.len(),
         runs.last().map_or(0, |run| run.series + 1),
-        latest.map_or_else(|| "withheld".to_owned(), |v| number(v, 1)),
+        latest.map_or_else(|| "none".to_owned(), |v| number(v, 1)),
     );
     let mut out = format!(
-        "<svg viewBox=\"0 0 {w} {h}\" role=\"img\" aria-label=\"{}\">",
+        "<svg role=\"img\" aria-label=\"{}\" viewBox=\"0 0 {width} {height}\">",
         esc(&label)
     );
     for tick in [0.0, 25.0, 50.0, 75.0, 100.0] {
         put!(
             out,
-            "<line class=\"grid\" x1=\"{left}\" x2=\"{}\" y1=\"{yt:.1}\" y2=\"{yt:.1}\"/>\
+            "<line class=\"guide\" x1=\"{margin}\" x2=\"{}\" y1=\"{at:.1}\" y2=\"{at:.1}\"/>\
              <text x=\"{}\" y=\"{:.1}\" text-anchor=\"end\">{tick}</text>",
-            w - right,
-            left - 6.0,
+            width - margin,
+            margin - 6.0,
             y(tick) + 4.0,
-            yt = y(tick),
+            at = y(tick),
         );
     }
-    out.push_str(&date_ticks(runs, &x, w - left - right, h - 8.0));
-    out.push_str(&series_starts(runs, &x, top, h - bottom, true));
+    out.push_str(&date_ticks(runs, &x, width - 2.0 * margin, height - 8.0));
+    out.push_str(&series_starts(runs, &x, pad, height - pad, true));
     out.push_str(&polylines(&stretches(runs, |run| run.score), &x, y));
     for (i, run) in runs.iter().enumerate() {
         if let Some(score) = run.score {
             put!(
                 out,
-                "<circle class=\"dot\" cx=\"{:.1}\" cy=\"{:.1}\" r=\"4\"><title>score {} on {}, \
-                 run {}</title></circle>",
+                "<circle class=\"point\" cx=\"{:.1}\" cy=\"{:.1}\" r=\"4\"><title>run {}, {}: \
+                 score {}</title></circle>",
                 x[i],
                 y(score),
-                number(score, 1),
+                esc(&run.name),
                 esc(run.date()),
-                esc(&run.name)
+                number(score, 1)
             );
         }
     }
     out + "</svg>"
 }
 
-const BAND_W: f64 = 240.0;
-const BAND_H: f64 = 100.0;
-const BAND_RED: f64 = 26.0;
-const BAND_GREEN: f64 = 74.0;
-const BAND_PAD: f64 = 8.0;
-const BAND_GUTTER: f64 = 46.0;
+/// A chart's size in user units, its side margin and its vertical padding.
+struct Frame {
+    width: f64,
+    height: f64,
+    margin: f64,
+    pad: f64,
+}
 
-/// One metric by run, each value placed between its own run's green bound (the lower line) and
-/// red bound (the upper line), so a band moved by configuration still reads the same way. A
-/// value past a bound is drawn just beyond its line, inside the picture.
+const SCORE_FRAME: Frame = Frame {
+    width: 720.0,
+    height: 250.0,
+    margin: 48.0,
+    pad: 28.0,
+};
+
+const PANEL_W: f64 = 240.0;
+const PANEL_H: f64 = 100.0;
+/// Heights of the red (upper) and green (lower) rules in a metric panel.
+const RED_Y: f64 = 26.0;
+const GREEN_Y: f64 = 74.0;
+const PANEL_PAD: f64 = 8.0;
+/// Room on the left of a panel for the rule names.
+const PANEL_LABELS: f64 = 46.0;
+
+/// One metric's panel. Each value is mapped linearly so that the run's own green bound lands on
+/// the lower rule and its red bound on the upper one; when configuration moves a band, the
+/// panel's reading stays consistent. Out-of-band values are clamped into the padding so they
+/// remain on screen.
 pub fn band_chart(runs: &[Run], id: &str) -> String {
     let x = x_positions(
         runs.len(),
-        BAND_GUTTER + BAND_PAD,
-        BAND_W - BAND_GUTTER - 2.0 * BAND_PAD,
+        PANEL_LABELS + PANEL_PAD,
+        PANEL_W - PANEL_LABELS - 2.0 * PANEL_PAD,
     );
     let place = |run: &Run| {
         let row = run.metric(id)?;
         let v = row.value?;
-        let at = BAND_GREEN - (v - row.green) * (BAND_GREEN - BAND_RED) / (row.red - row.green);
-        Some(at.clamp(BAND_PAD, BAND_H - BAND_PAD))
+        let at = GREEN_Y - (v - row.green) * (GREEN_Y - RED_Y) / (row.red - row.green);
+        Some(at.clamp(PANEL_PAD, PANEL_H - PANEL_PAD))
     };
     let measured = runs.iter().filter(|run| place(run).is_some()).count();
     let latest = runs
@@ -179,37 +203,43 @@ pub fn band_chart(runs: &[Run], id: &str) -> String {
         .and_then(|run| run.metric(id))
         .and_then(|r| r.value);
     let label = format!(
-        "{id} by run, between its green bound (lower line) and red bound (upper line): measured \
-         in {measured} of {} runs, the latest {}. The table of each metric by run lists every \
-         value.",
+        "Line chart of {id} per run, scaled so the lower rule is its green bound and the upper \
+         rule its red bound; {measured} of {} runs have a reading and the newest is {}. Every \
+         value is in the metric values table.",
         runs.len(),
         shown(latest)
     );
     let mut out = format!(
-        "<svg viewBox=\"0 0 {BAND_W} {BAND_H}\" role=\"img\" aria-label=\"{}\">",
+        "<svg role=\"img\" aria-label=\"{}\" viewBox=\"0 0 {PANEL_W} {PANEL_H}\">",
         esc(&label)
     );
-    for (name, at) in [("red", BAND_RED), ("green", BAND_GREEN)] {
+    for (name, at) in [("red", RED_Y), ("green", GREEN_Y)] {
         put!(
             out,
-            "<line class=\"grid\" x1=\"{BAND_GUTTER}\" x2=\"{}\" y1=\"{at}\" y2=\"{at}\"/>\
-             <text x=\"{BAND_PAD}\" y=\"{}\">{name}</text>",
-            BAND_W - BAND_PAD,
+            "<line class=\"guide\" x1=\"{PANEL_LABELS}\" x2=\"{}\" y1=\"{at}\" y2=\"{at}\"/>\
+             <text x=\"{PANEL_PAD}\" y=\"{}\">{name}</text>",
+            PANEL_W - PANEL_PAD,
             at + 4.0
         );
     }
-    out.push_str(&series_starts(runs, &x, BAND_PAD, BAND_H - BAND_PAD, false));
+    out.push_str(&series_starts(
+        runs,
+        &x,
+        PANEL_PAD,
+        PANEL_H - PANEL_PAD,
+        false,
+    ));
     out.push_str(&polylines(&stretches(runs, place), &x, |v| v));
     for (i, run) in runs.iter().enumerate() {
         if let (Some(at), Some(row)) = (place(run), run.metric(id)) {
             put!(
                 out,
-                "<circle class=\"dot\" cx=\"{:.1}\" cy=\"{at:.1}\" r=\"4\"><title>{} {} on {} \
+                "<circle class=\"point\" cx=\"{:.1}\" cy=\"{at:.1}\" r=\"4\"><title>{}, {}: {} \
                  (green {}, red {})</title></circle>",
                 x[i],
                 esc(id),
-                shown(row.value),
                 esc(run.date()),
+                shown(row.value),
                 number(row.green, 3),
                 number(row.red, 3)
             );

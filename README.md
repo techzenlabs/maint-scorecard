@@ -202,12 +202,13 @@ runs/
 time, then by name. An entry whose name starts with `.` is skipped; any other entry that is not a
 directory holding a `measure.json` is refused.
 
-The page shows the score by run, each metric by run between its green and red bounds, the latest
-run's metrics with their change since the run before, a treemap of the latest run's sized files
-(area is nonblank lines, shade is commits in the history window), a scatter of lines against
-commits, and the largest and busiest files. Metrics are read by id, so a run that records a metric
-this build does not know still shows it. Each chart has a text alternative and a table of the
-numbers it draws.
+The page has, in order: the score history; one small chart per metric, scaled between its
+green and red bounds; the newest run's metrics with their change since the previous run of the
+same series; a treemap of the newest run's sized files, where a rectangle's size comes from
+nonblank lines and its colour from commits in the history window; a log-log scatter of lines
+against commits; the biggest and most-changed files; and each series' configuration. Metrics are
+read by id, so a metric this build does not know is still listed, without a definition. Every
+chart has an `aria-label` describing it and is followed by a table of the numbers it draws.
 
 A run whose recorded configuration differs from the run before starts a new series, and no line
 joins two series; a dashed rule marks where each one starts. Configurations compare as parsed
@@ -216,8 +217,12 @@ series too. The change shown for the latest run is against the run before only w
 one series.
 
 The page is self-contained: inline CSS and inline SVG, no script, nothing loaded from anywhere. It
-follows the reader's light or dark preference, and every text colour pair holds a contrast of at
-least 4.5:1 in both.
+follows the reader's light or dark preference. In both schemes every text colour pair holds a
+contrast of at least 4.5:1 (body and secondary text on the page and on the score box, and each
+treemap label on its fill) and every data mark at least 3:1 (lines and points on the page and
+the score box, dashed rules, and the outline drawn around every treemap rectangle and legend
+chip, so that the palest fills still stand apart from the page). A test computes the WCAG ratios
+from the palette the CSS is generated from.
 
 The input is bounded. `--max-runs` (default 1000) refuses a runs directory holding more runs,
 `--max-measure-bytes` (default 33554432) refuses a larger `measure.json`, and a `measure.json`

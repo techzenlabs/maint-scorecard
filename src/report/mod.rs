@@ -1,8 +1,9 @@
-//! `maint-scorecard report`: one self-contained HTML page over the stored runs.
+//! `maint-scorecard report`: renders a directory of stored runs as a single HTML file.
 //!
-//! The page carries its CSS and its SVG charts inline and loads nothing: no script, no font, no
-//! image, no stylesheet. Every string taken from a run is escaped. Runs that measured under
-//! different configurations are separate series, and no chart joins two series with one line.
+//! Styles and SVG charts are embedded in the file, and it references no external resource of
+//! any kind (scripts, fonts, images or stylesheets). All text that comes from a run is escaped
+//! before it is written. A change of configuration between runs splits them into separate
+//! series, and the charts never draw a connecting line across that split.
 
 /// Append formatted text to a `String`, which cannot fail.
 macro_rules! put {
@@ -32,8 +33,8 @@ pub fn report(dir: &Path, limits: Limits) -> Result<String, Refusal> {
     Ok(page::render(&runs))
 }
 
-/// `text` with every character HTML gives a meaning to replaced by its reference, so it reads
-/// as text in an element and in a quoted attribute.
+/// Escapes `&`, `<`, `>`, `"` and `'` as character references, which makes `text` safe both as
+/// element content and inside a quoted attribute value.
 #[must_use]
 pub fn esc(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
@@ -50,7 +51,8 @@ pub fn esc(text: &str) -> String {
     out
 }
 
-/// `value` with thousands separators and at most `digits` decimal places, trailing zeros cut.
+/// Formats `value` rounded to `digits` decimals, drops trailing zeros, groups the integer part
+/// in threes with commas and uses U+2212 for a negative sign.
 #[must_use]
 pub fn number(value: f64, digits: usize) -> String {
     let fixed = format!("{:.*}", digits, value.abs());
@@ -75,22 +77,22 @@ pub fn number(value: f64, digits: usize) -> String {
     }
 }
 
-/// A value, or the words for its absence.
+/// A value to three decimals, or `no reading` when there is none.
 #[must_use]
 pub fn shown(value: Option<f64>) -> String {
-    value.map_or_else(|| "not measured".to_owned(), |v| number(v, 3))
+    value.map_or_else(|| "no reading".to_owned(), |v| number(v, 3))
 }
 
-/// The change from `before` to `now`, signed, or why there is none to show.
+/// `now - before` with an explicit sign, or a phrase naming the side that has no reading.
 #[must_use]
 pub fn change(now: Option<f64>, before: Option<f64>) -> String {
     match (now, before) {
-        (None, _) => "not measured now".to_owned(),
-        (_, None) => "not measured last run".to_owned(),
+        (None, _) => "no reading in this run".to_owned(),
+        (_, None) => "no reading in the previous run".to_owned(),
         (Some(now), Some(before)) => {
             let delta = now - before;
             if delta.abs() < 1e-9 {
-                "no change".to_owned()
+                "unchanged".to_owned()
             } else if delta > 0.0 {
                 format!("+{}", number(delta, 3))
             } else {
@@ -113,8 +115,8 @@ fn count(n: usize) -> f64 {
     as_f64(u64::try_from(n).unwrap_or(u64::MAX))
 }
 
-/// An 11px label's width, estimated a little wide from each character's class, so a label
-/// chosen to fit its room does not run past it in the common sans-serif fonts.
+/// Approximate rendered width of `text` at 11px, summed from a per-character estimate that
+/// errs on the wide side; callers use it to decide whether a label fits before drawing it.
 #[must_use]
 pub fn text_width(text: &str) -> f64 {
     11.0 * text
@@ -130,7 +132,8 @@ pub fn text_width(text: &str) -> f64 {
         .sum::<f64>()
 }
 
-/// `text`, or its longest start that fits `room` with an ellipsis, or nothing.
+/// `text` unchanged if it fits in `room`, else the longest prefix plus an ellipsis that does,
+/// else the empty string.
 #[must_use]
 pub fn fitted(text: &str, room: f64) -> String {
     if text_width(text) <= room {

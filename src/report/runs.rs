@@ -3,7 +3,8 @@
 //!
 //! Every read is bounded: the directory may hold at most a configured number of runs, and each
 //! `measure.json` at most a configured number of bytes, so a report over a directory it was
-//! not meant for refuses rather than spends without limit.
+//! not meant for refuses rather than spends without limit. One file is in memory at a time, and
+//! of the runs read so far only the newest keeps its `files` list, the one the page draws.
 
 use std::fs::File;
 use std::io::Read;
@@ -71,6 +72,14 @@ enum StoredFile {
     Three(String, u64, u64),
 }
 
+/// The one field read before the rest, so a format this build does not know is refused before
+/// its other fields are judged. Every other field is skipped unbuilt.
+#[derive(Deserialize)]
+struct Tagged {
+    #[serde(default)]
+    format: serde_json::Value,
+}
+
 #[derive(Deserialize)]
 struct Stored {
     rev: String,
@@ -114,6 +123,11 @@ impl Run {
     #[must_use]
     pub fn metric(&self, id: &str) -> Option<&MetricRow> {
         self.metrics.iter().find(|row| row.id == id)
+    }
+
+    /// The key runs are ordered by: commit time, then directory name.
+    fn order(&self) -> (i64, &str) {
+        (self.when, &self.name)
     }
 
     /// The commit's day, `YYYY-MM-DD`.
@@ -180,11 +194,18 @@ pub fn load(dir: &Path, limits: Limits) -> Result<Vec<Run>, Refusal> {
     if found.is_empty() {
         return Err(refuse(dir, "holds no runs"));
     }
-    let mut runs = found
-        .into_iter()
-        .map(|(name, path)| read_run(&path, name, limits.max_measure_bytes))
-        .collect::<Result<Vec<_>, _>>()?;
-    runs.sort_by(|a, b| (a.when, &a.name).cmp(&(b.when, &b.name)));
+    let mut runs: Vec<Run> = Vec::with_capacity(found.len());
+    for (name, path) in found {
+        let mut run = read_run(&path, name, limits.max_measure_bytes)?;
+        // Only the newest run's files are drawn, so at most one run's list is kept.
+        match runs.iter_mut().max_by(|a, b| a.order().cmp(&b.order())) {
+            Some(newest) if newest.order() < run.order() => newest.files = Vec::new(),
+            Some(_) => run.files = Vec::new(),
+            None => {}
+        }
+        runs.push(run);
+    }
+    runs.sort_by(|a, b| a.order().cmp(&b.order()));
     place_in_series(&mut runs);
     Ok(runs)
 }
@@ -198,10 +219,11 @@ pub fn load(dir: &Path, limits: Limits) -> Result<Vec<Run>, Refusal> {
 pub fn read_run(dir: &Path, name: String, max_bytes: u64) -> Result<Run, Refusal> {
     let path = dir.join(MEASURE_FILE);
     let bytes = read_capped(&path, max_bytes)?;
-    let value: serde_json::Value =
+    let tagged: Tagged =
         serde_json::from_slice(&bytes).map_err(|e| refuse(&path, e.to_string()))?;
-    check_format(&path, &value)?;
-    let stored: Stored = serde_json::from_value(value).map_err(|e| refuse(&path, e.to_string()))?;
+    check_format(&path, &tagged.format)?;
+    let stored: Stored =
+        serde_json::from_slice(&bytes).map_err(|e| refuse(&path, e.to_string()))?;
     let when = unix_seconds(&stored.committed).ok_or_else(|| {
         refuse(
             &path,
@@ -257,10 +279,11 @@ fn read_capped(path: &Path, max_bytes: u64) -> Result<Vec<u8>, Refusal> {
         path: path.display().to_string(),
         source,
     };
-    let file = File::open(path).map_err(io)?;
-    if !file.metadata().map_err(io)?.is_file() {
+    // Checked before the open: opening a named pipe blocks until a writer appears.
+    if !std::fs::metadata(path).map_err(io)?.is_file() {
         return Err(refuse(path, "is not a regular file"));
     }
+    let file = File::open(path).map_err(io)?;
     let mut bytes = Vec::new();
     // One byte past the cap is how an oversized file is seen without reading all of it.
     file.take(max_bytes.saturating_add(1))
@@ -275,16 +298,12 @@ fn read_capped(path: &Path, max_bytes: u64) -> Result<Vec<u8>, Refusal> {
     Ok(bytes)
 }
 
-fn check_format(path: &Path, value: &serde_json::Value) -> Result<(), Refusal> {
-    let format = value.get("format").and_then(serde_json::Value::as_u64);
-    match format {
+fn check_format(path: &Path, format: &serde_json::Value) -> Result<(), Refusal> {
+    match format.as_u64() {
         Some(n) if READABLE_FORMATS.iter().any(|&f| u64::from(f) == n) => Ok(()),
         _ => Err(refuse(
             path,
-            format!(
-                "format {} is not one this build reads ({READABLE_FORMATS:?})",
-                value.get("format").unwrap_or(&serde_json::Value::Null)
-            ),
+            format!("format {format} is not one this build reads ({READABLE_FORMATS:?})"),
         )),
     }
 }

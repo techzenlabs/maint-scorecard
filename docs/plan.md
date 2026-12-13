@@ -149,9 +149,23 @@ repository, with that repository's paths in a configuration file instead of in t
   anything. Here a test parses the page with an HTML5 parser (`scraper`, a dev-dependency) and
   finds no fetch and no script; the finder is checked against a corpus of pages that fetch and
   pages that only link.
-- **Contrast is a test over the palette the CSS is built from.** Text pairs: `ink` and `ink2` on
-  `surface` and `raised`, and each treemap label ink `t0` to `t4` on its shade `q0` to `q4`, at
-  4.5:1 or more; the series colour `s1` and `ink` on `surface` at 3:1 or more; in light and dark.
+- **Contrast is a test over the palette the CSS is built from.** Text pairs, at 4.5:1 or more:
+  `ink` and `ink2` on `surface` and `raised`, and each treemap label `on0` to `on4` on its fill
+  `heat0` to `heat4`. Mark pairs, at 3:1 or more: `s1` on `surface` and `raised`, `ink` on
+  `surface` (the dashed rules) and `ink2` on `surface`. The palest fills are deliberately close
+  to the page (`heat0` is about 1.2:1 in light), so every treemap rectangle and legend chip is
+  outlined in `ink2`; the outline, not the fill, is what separates a cell from the page. Ratios
+  at this commit, light then dark: `ink`/`surface` 16.6 and 15.4, `ink2`/`surface` 7.4 and 8.8,
+  `ink2`/`raised` 6.7 and 7.5, the lowest label pair 5.5 and 6.6, `s1`/`raised` 4.7 and 5.7.
+- **The page's wording and styles are written for this tool.** The Python page was the
+  reference for what to show, not for how to say it: the explanatory prose, labels, tooltips
+  and stylesheet were written afresh rather than translated.
+- **The report holds one `files` list.** Runs are read one at a time; each `measure.json` is
+  parsed straight into its typed form (a first pass reads only `format`), and of the runs read
+  so far only the newest keeps its `files`, the list the page draws. Peak memory is one file's
+  bytes and parse plus every run's metric rows and configuration text.
+- **A `measure.json` is checked to be a regular file before it is opened.** Opening a named
+  pipe blocks until something writes to it, so a check after the open would never be reached.
 
 ## Slices
 

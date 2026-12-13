@@ -1,44 +1,45 @@
-//! The latest run's files: a treemap of where the lines are, shaded by how often they change, a
-//! scatter of size against churn, and the largest and busiest files.
+//! File-level views of the newest run: a treemap (area from nonblank lines, colour from commit
+//! count), a log-log scatter of lines against commits, and a top-files list.
 //!
-//! Both pictures are bounded however many files a run sized: the treemap draws the largest
-//! files as their own cells and folds the rest of each directory into one, and the scatter
-//! plots the busiest files by lines times commits.
+//! Drawing cost does not grow with the number of files. Only the [`OWN_CELLS`] biggest files
+//! get individual treemap rectangles, with the rest merged per directory box, and the scatter
+//! keeps the [`SCATTER_POINTS`] files with the highest lines times commits.
 
 use std::collections::BTreeMap;
 
 use super::runs::FileRow;
 use super::{as_f64, esc, fitted, number, text_width};
 
-/// The most files the treemap draws as cells of their own.
+/// Files that get an individual treemap rectangle, biggest first.
 pub const OWN_CELLS: usize = 60;
-/// The most files the scatter plots.
+/// Cap on scatter points.
 pub const SCATTER_POINTS: usize = 300;
-/// How many files each of the largest and the busiest lists names.
+/// Length of each of the two top lists (by lines, by commits) that are merged.
 pub const TOP_FILES: usize = 10;
-/// The commit counts at which a cell's shade steps up; a folded cell's mean can fall between
-/// whole numbers, so each bin is half-open.
-const CHURN_EDGES: [f64; 4] = [1.0, 10.0, 50.0, 150.0];
-pub const CHURN_LABELS: [&str; 5] = [
-    "under 1",
-    "1 to under 10",
-    "10 to under 50",
-    "50 to under 150",
-    "150 or more",
+/// Lower edges of the colour steps above the first. A merged rectangle's commit figure is an
+/// average and may be fractional, so a step includes its lower edge and excludes its upper.
+const SHADE_EDGES: [f64; 4] = [1.0, 10.0, 50.0, 150.0];
+/// Legend text for each colour step, palest first.
+pub const SHADE_LABELS: [&str; 5] = [
+    "below 1",
+    "at least 1, below 10",
+    "at least 10, below 50",
+    "at least 50, below 150",
+    "150 and above",
 ];
 
-/// A treemap cell: one file, or a directory's other files folded into one.
+/// One treemap rectangle: either a single file or the merged remainder of a directory box.
 #[derive(Debug)]
 pub struct Cell {
     pub group: String,
     pub name: String,
     pub lines: u64,
-    /// Commits in the window; for a folded cell, its files' mean weighted by lines.
+    /// Commit count in the window; for a merged rectangle, the line-weighted average.
     pub commits: f64,
     pub ccn: Option<f64>,
 }
 
-/// A file's treemap group: its first two directories, or the top level.
+/// The box a file belongs to: up to two leading directories of its path, or `top level`.
 fn group(path: &str) -> String {
     let dirs: Vec<&str> = path.split('/').collect();
     let dirs = &dirs[..dirs.len().saturating_sub(1)];
@@ -49,10 +50,10 @@ fn group(path: &str) -> String {
 }
 
 fn shade(commits: f64) -> usize {
-    CHURN_EDGES.iter().filter(|&&edge| commits >= edge).count()
+    SHADE_EDGES.iter().filter(|&&edge| commits >= edge).count()
 }
 
-/// The cells by group, groups largest first, each group's cells largest first.
+/// Rectangles grouped into boxes, boxes ordered by total lines descending, rectangles likewise.
 pub fn cells(files: &[FileRow]) -> Vec<(String, Vec<Cell>)> {
     let mut ranked: Vec<&FileRow> = files.iter().filter(|f| f.lines > 0).collect();
     ranked.sort_by(|a, b| b.lines.cmp(&a.lines).then_with(|| a.path.cmp(&b.path)));
@@ -98,7 +99,9 @@ fn total(cells: &[Cell]) -> u64 {
 
 type Rect = (f64, f64, f64, f64);
 
-/// Areas, largest first, laid out as a squarified treemap in the box: each index's rectangle.
+/// Squarified layout (Bruls, Huizing and van Wijk): `areas` sorted descending are packed into
+/// `bounds` in strips, a strip growing while that does not worsen its most elongated member.
+/// Returns each input index with its rectangle.
 fn squarify(areas: &[f64], bounds: Rect) -> Vec<(usize, Rect)> {
     let (mut x, mut y, mut w, mut h) = bounds;
     let whole: f64 = areas.iter().sum();
@@ -143,26 +146,26 @@ fn squarify(areas: &[f64], bounds: Rect) -> Vec<(usize, Rect)> {
     out
 }
 
-/// A cell's description, for its title and the table.
+/// Tooltip text for a rectangle.
 pub fn describe(cell: &Cell) -> String {
     let ccn = cell
         .ccn
         .map_or_else(String::new, |c| format!(", summed CCN {}", number(c, 0)));
     format!(
-        "{}: {} nonblank lines, {} commits in the window{ccn}",
+        "{}: {} nonblank lines; {} commits in the window{ccn}",
         esc(&cell.name),
         number(as_f64(cell.lines), 0),
         number(cell.commits, 1)
     )
 }
 
-/// Area is nonblank lines and shade is commits in the window.
+/// The treemap as one SVG: boxes laid out first, then the rectangles inside each box.
 pub fn treemap(groups: &[(String, Vec<Cell>)]) -> String {
     let (w, h) = (1032.0, 520.0);
     let mut out = format!(
-        "<svg viewBox=\"0 0 {w} {h}\" role=\"img\" aria-label=\"Treemap of the sized files: area \
-         is nonblank lines, shade is commits in the history window. The table after it lists \
-         every cell.\">"
+        "<svg role=\"img\" aria-label=\"Treemap of sized files grouped by directory, rectangle \
+         size from nonblank lines and colour from commits in the history window. Every rectangle \
+         is listed in the table below.\" viewBox=\"0 0 {w} {h}\">"
     );
     let areas: Vec<f64> = groups.iter().map(|(_, c)| as_f64(total(c))).collect();
     for (index, (gx, gy, gw, gh)) in squarify(&areas, (0.0, 0.0, w, h)) {
@@ -200,7 +203,7 @@ fn cell_svg(cell: &Cell, (x, y, w, h): Rect) -> String {
     let base = cell.name.rsplit('/').next().unwrap_or(&cell.name);
     let label = if h >= 16.0 && text_width(base) + 8.0 < w {
         format!(
-            "<text class=\"t{tone}\" x=\"{:.1}\" y=\"{:.1}\">{}</text>",
+            "<text class=\"on{tone}\" x=\"{:.1}\" y=\"{:.1}\">{}</text>",
             x + 4.0,
             y + 13.0,
             esc(base)
@@ -209,7 +212,7 @@ fn cell_svg(cell: &Cell, (x, y, w, h): Rect) -> String {
         String::new()
     };
     format!(
-        "<g><title>{}</title><rect class=\"q{tone}\" x=\"{:.1}\" y=\"{:.1}\" width=\"{:.1}\" \
+        "<g class=\"cell\"><title>{}</title><rect class=\"heat{tone}\" x=\"{:.1}\" y=\"{:.1}\" width=\"{:.1}\" \
          height=\"{:.1}\"/>{label}</g>",
         describe(cell),
         x + gap,
@@ -219,8 +222,8 @@ fn cell_svg(cell: &Cell, (x, y, w, h): Rect) -> String {
     )
 }
 
-/// The files the scatter plots: each with a commit and a line, the busiest by lines times
-/// commits first, at most [`SCATTER_POINTS`] of them.
+/// Scatter candidates: files with at least one line and one commit, ordered by lines times
+/// commits descending and cut to [`SCATTER_POINTS`].
 pub fn plotted(files: &[FileRow]) -> Vec<&FileRow> {
     let mut points: Vec<&FileRow> = files
         .iter()
@@ -248,8 +251,8 @@ fn ticks(max: f64) -> Vec<f64> {
     out
 }
 
-/// Right is more commits in the window and up is more nonblank lines, both on log scales; a
-/// dashed line marks the run's large-file threshold when its configuration records one.
+/// Log-log scatter, commits on x and nonblank lines on y. When the run's configuration sets a
+/// large-file threshold, a dashed horizontal rule is drawn at it.
 pub fn scatter(points: &[&FileRow], large: Option<i64>) -> String {
     let plane = Plane {
         xmax: points
@@ -259,9 +262,9 @@ pub fn scatter(points: &[&FileRow], large: Option<i64>) -> String {
         ymax: points.iter().map(|f| as_f64(f.lines)).fold(100.0, f64::max),
     };
     let mut out = format!(
-        "<svg viewBox=\"0 0 {W} {H}\" role=\"img\" aria-label=\"Scatter of {} files: commits in \
-         the history window against nonblank lines, both on log scales. The table after it \
-         lists every plotted file.\">",
+        "<svg role=\"img\" aria-label=\"Scatter plot of {} files, commits in the history window \
+         across and nonblank lines up, both axes logarithmic. Every plotted file is listed in the \
+         table below.\" viewBox=\"0 0 {W} {H}\">",
         points.len()
     );
     out.push_str(&plane.axes());
@@ -273,8 +276,8 @@ pub fn scatter(points: &[&FileRow], large: Option<i64>) -> String {
         if at >= TOP {
             put!(
                 out,
-                "<line class=\"threshold\" x1=\"{LEFT}\" x2=\"{}\" y1=\"{at:.1}\" y2=\"{at:.1}\"/>\
-                 <text x=\"{}\" y=\"{:.1}\" text-anchor=\"end\">large-file threshold, {} \
+                "<line class=\"limit\" x1=\"{LEFT}\" x2=\"{}\" y1=\"{at:.1}\" y2=\"{at:.1}\"/>\
+                 <text x=\"{}\" y=\"{:.1}\" text-anchor=\"end\">large file: {} nonblank \
                  lines</text>",
                 W - RIGHT,
                 W - RIGHT - 4.0,
@@ -286,7 +289,7 @@ pub fn scatter(points: &[&FileRow], large: Option<i64>) -> String {
     for file in points {
         put!(
             out,
-            "<circle class=\"dot\" cx=\"{:.1}\" cy=\"{:.1}\" r=\"4\"><title>{}: {} commits, {} \
+            "<circle class=\"point\" cx=\"{:.1}\" cy=\"{:.1}\" r=\"4\"><title>{}: {} commits; {} \
              nonblank lines</title></circle>",
             plane.x(as_f64(file.commits)),
             plane.y(as_f64(file.lines)),
@@ -305,7 +308,7 @@ const RIGHT: f64 = 16.0;
 const TOP: f64 = 12.0;
 const BOTTOM: f64 = 40.0;
 
-/// The scatter's two log scales, each from 1 to its largest value.
+/// Two logarithmic scales, each starting at 1 and ending at the largest value plotted.
 struct Plane {
     xmax: f64,
     ymax: f64,
@@ -320,13 +323,13 @@ impl Plane {
         TOP + (H - TOP - BOTTOM) * (1.0 - v.ln() / self.ymax.ln())
     }
 
-    /// The grid, the tick values and the two axis titles.
+    /// Guides and tick labels at 1, 2 and 5 of each decade, plus the axis titles.
     fn axes(&self) -> String {
         let mut out = String::new();
         for t in ticks(self.xmax) {
             put!(
                 out,
-                "<line class=\"grid\" x1=\"{x:.1}\" x2=\"{x:.1}\" y1=\"{TOP}\" y2=\"{}\"/><text \
+                "<line class=\"guide\" x1=\"{x:.1}\" x2=\"{x:.1}\" y1=\"{TOP}\" y2=\"{}\"/><text \
                  x=\"{x:.1}\" y=\"{}\" text-anchor=\"middle\">{}</text>",
                 H - BOTTOM,
                 H - BOTTOM + 14.0,
@@ -337,7 +340,7 @@ impl Plane {
         for t in ticks(self.ymax) {
             put!(
                 out,
-                "<line class=\"grid\" x1=\"{LEFT}\" x2=\"{}\" y1=\"{y:.1}\" y2=\"{y:.1}\"/><text \
+                "<line class=\"guide\" x1=\"{LEFT}\" x2=\"{}\" y1=\"{y:.1}\" y2=\"{y:.1}\"/><text \
                  x=\"{}\" y=\"{:.1}\" text-anchor=\"end\">{}</text>",
                 W - RIGHT,
                 LEFT - 6.0,
@@ -348,9 +351,9 @@ impl Plane {
         }
         put!(
             out,
-            "<text x=\"{:.1}\" y=\"{}\" text-anchor=\"middle\">commits in the history window (log \
-             scale)</text><text transform=\"translate(14,{:.1}) rotate(-90)\" \
-             text-anchor=\"middle\">nonblank lines (log scale)</text>",
+            "<text x=\"{:.1}\" y=\"{}\" text-anchor=\"middle\">commits in window, log \
+             axis</text><text transform=\"translate(14,{:.1}) rotate(-90)\" \
+             text-anchor=\"middle\">nonblank lines, log axis</text>",
             f64::midpoint(LEFT, W - RIGHT),
             H - 6.0,
             f64::midpoint(TOP, H - BOTTOM)
@@ -359,8 +362,9 @@ impl Plane {
     }
 }
 
-/// The [`TOP_FILES`] largest and the [`TOP_FILES`] busiest files, each once, with why it is
-/// listed; ranked by lines times commits, then by lines.
+/// The union of the top [`TOP_FILES`] by lines and the top [`TOP_FILES`] by commits, each file
+/// once and tagged with the list or lists it came from, sorted by lines times commits and then
+/// by lines.
 pub fn largest_and_busiest(files: &[FileRow]) -> Vec<(&FileRow, &'static str)> {
     let top = |key: &dyn Fn(&FileRow) -> u64| {
         let mut ranked: Vec<&FileRow> = files.iter().filter(|f| key(f) > 0).collect();
@@ -379,9 +383,9 @@ pub fn largest_and_busiest(files: &[FileRow]) -> Vec<(&FileRow, &'static str)> {
             largest.iter().any(|f| f.path == file.path),
             busiest.iter().any(|f| f.path == file.path),
         ) {
-            (true, true) => "largest and busiest",
-            (true, false) => "largest",
-            _ => "busiest",
+            (true, true) => "lines and commits",
+            (true, false) => "lines",
+            _ => "commits",
         };
         out.push((file, why));
     }
@@ -395,7 +399,7 @@ pub fn largest_and_busiest(files: &[FileRow]) -> Vec<(&FileRow, &'static str)> {
     out
 }
 
-/// How many of `files` the scatter leaves out for having no commit or no line.
+/// Count of files the scatter omits because they have zero commits or zero lines.
 pub fn unplottable(files: &[FileRow]) -> usize {
     files
         .iter()
@@ -403,11 +407,14 @@ pub fn unplottable(files: &[FileRow]) -> usize {
         .count()
 }
 
-/// The legend's swatches, one per shade.
+/// The colour key: one chip and its text per step.
 pub fn legend() -> String {
-    let mut out = String::from("<div class=\"legend\"><span>commits in the window:</span>");
-    for (index, label) in CHURN_LABELS.iter().enumerate() {
-        put!(out, "<span><i class=\"sw q{index}\"></i>{label}</span>");
+    let mut out = String::from("<p class=\"key\"><span>Commits in the window:</span>");
+    for (index, label) in SHADE_LABELS.iter().enumerate() {
+        put!(
+            out,
+            "<span><span class=\"chip heat{index}\" aria-hidden=\"true\"></span>{label}</span>"
+        );
     }
-    out + "</div>"
+    out + "</p>"
 }

@@ -1,4 +1,5 @@
-//! The page: its sections in order, each chart followed by a table of the numbers it draws.
+//! Assembles the page: a header, the score summary, then one section per chart, each chart
+//! followed by a table holding the same numbers.
 
 use crate::metric::Metric;
 
@@ -6,31 +7,42 @@ use super::files::{self, Cell};
 use super::runs::{FileRow, MetricRow, Run};
 use super::{as_f64, change, charts, esc, number, palette, shown};
 
-const CSS: &str = "body{margin:0;background:var(--surface);color:var(--ink);\
-font:15px/1.5 system-ui,-apple-system,\"Segoe UI\",sans-serif}\
-main{max-width:1080px;margin:0 auto;padding:24px}\
-h1{font-size:24px;margin:0 0 4px}\
-h2{font-size:18px;margin:32px 0 8px;border-top:1px solid var(--rule);padding-top:16px}\
-.meta,.note,caption,summary{color:var(--ink2)}code,pre{font:13px ui-monospace,monospace}\
-pre{white-space:pre-wrap;background:var(--raised);color:var(--ink);padding:8px}\
-caption{text-align:left;padding:4px 0}\
-table{border-collapse:collapse;width:100%;font-variant-numeric:tabular-nums;margin:8px 0}\
-th,td{text-align:left;padding:4px 8px;border-bottom:1px solid var(--rule);vertical-align:top}\
-td.n,th.n{text-align:right}.wide{overflow-x:auto}\
-.tiles{display:flex;gap:16px;flex-wrap:wrap}\
-.tile{background:var(--raised);border-radius:8px;padding:12px 16px;flex:1 1 220px}\
-.tile b{display:block;font-size:32px}\
-.legend{display:flex;gap:16px;flex-wrap:wrap;margin:4px 0;color:var(--ink2)}\
-.sw{display:inline-block;width:12px;height:12px;border-radius:3px;margin-right:6px;\
-vertical-align:-1px;border:1px solid var(--rule)}\
-svg{width:100%;height:auto;display:block}svg text{fill:var(--ink2);font-size:11px}\
-.grid{stroke:var(--rule);stroke-width:1}\
-.line{fill:none;stroke:var(--s1);stroke-width:2;stroke-linejoin:round;stroke-linecap:round}\
-.dot{fill:var(--s1);stroke:var(--surface);stroke-width:2}\
-.series-start,.threshold{stroke:var(--ink);stroke-width:1;stroke-dasharray:4 3}\
-.multiples{display:grid;grid-template-columns:repeat(auto-fill,minmax(240px,1fr));gap:16px}\
-.multiples figure{margin:0}.multiples figcaption{font-size:13px}\
-details{margin:8px 0}";
+/// The page's stylesheet, apart from the colour properties and the shade classes.
+const CSS: &str = "\
+html{background:var(--surface);color:var(--ink)}\
+body{margin:0;font-family:ui-sans-serif,system-ui,sans-serif;font-size:1rem;line-height:1.45}\
+.page{max-width:68rem;margin-inline:auto;padding:1.25rem 1rem 3rem}\
+h1{font-size:1.6rem;line-height:1.2;margin-block:0 .25rem}\
+section{margin-top:2.5rem}\
+h2{font-size:1.2rem;margin-block:0 .5rem;padding-bottom:.25rem;border-bottom:2px solid var(--rule)}\
+.lede,.explain,caption,figcaption small{color:var(--ink2)}\
+.explain{max-width:60rem}\
+code,pre{font-family:ui-monospace,Menlo,Consolas,monospace;font-size:.85rem}\
+pre{white-space:pre-wrap;overflow-wrap:anywhere;padding:.5rem .75rem;background:var(--raised)}\
+.scroll{overflow-x:auto}\
+table{border-collapse:collapse;min-width:100%;margin-block:.75rem;font-variant-numeric:tabular-nums}\
+caption{caption-side:top;text-align:start;font-weight:600;padding-bottom:.25rem}\
+th,td{padding:.2rem .6rem;text-align:start;vertical-align:baseline;border-top:1px solid var(--rule)}\
+thead th{border-top:0;border-bottom:2px solid var(--rule)}\
+.num{text-align:end}\
+.stat{display:inline-block;min-width:16rem;padding:.75rem 1.25rem;border-radius:.5rem;\
+background:var(--raised)}\
+.stat strong{display:block;font-size:2.25rem;line-height:1.1}\
+.key{display:flex;flex-wrap:wrap;column-gap:1.25rem;row-gap:.25rem;color:var(--ink2);\
+margin-block:.5rem}\
+.chip{display:inline-block;width:.8rem;height:.8rem;margin-inline-end:.35rem;\
+vertical-align:middle;border:1px solid var(--ink2)}\
+svg{display:block;width:100%;height:auto}\
+svg text{fill:var(--ink2);font-size:11px}\
+.guide{stroke:var(--rule)}\
+.trend{fill:none;stroke:var(--s1);stroke-width:2.25;stroke-linejoin:round}\
+.point{fill:var(--s1);stroke:var(--surface);stroke-width:1.5}\
+.series-start,.limit{stroke:var(--ink);stroke-dasharray:5 3}\
+.cell rect{stroke:var(--ink2);stroke-width:.75}\
+.panels{display:grid;gap:1.25rem;grid-template-columns:repeat(auto-fill,minmax(15rem,1fr))}\
+.panels figure{margin:0}\
+.panels figcaption{font-size:.85rem}\
+details{margin-block:.5rem}";
 
 /// The page over `runs`, oldest first; `runs` is never empty.
 pub fn render(runs: &[Run]) -> String {
@@ -39,7 +51,7 @@ pub fn render(runs: &[Run]) -> String {
     };
     let ids = metric_ids(runs);
     let mut out = head(runs, latest);
-    out.push_str(&tiles(runs, latest));
+    out.push_str(&summary(runs, latest));
     out.push_str(&score_section(runs));
     out.push_str(&latest_metrics(runs, latest, &ids));
     out.push_str(&bands_section(runs, &ids));
@@ -48,12 +60,14 @@ pub fn render(runs: &[Run]) -> String {
     out + "</main></body></html>\n"
 }
 
+/// One fill class and one label class per commit shade.
 fn shade_css() -> String {
     let mut out = String::new();
-    for i in 0..files::CHURN_LABELS.len() {
+    for i in 0..files::SHADE_LABELS.len() {
         put!(
             out,
-            ".q{i}{{fill:var(--q{i});background:var(--q{i})}}svg text.t{i}{{fill:var(--t{i})}}"
+            ".heat{i}{{fill:var(--heat{i});background:var(--heat{i})}}\
+             svg text.on{i}{{fill:var(--on{i})}}"
         );
     }
     out
@@ -63,21 +77,29 @@ fn head(runs: &[Run], latest: &Run) -> String {
     let first = runs.first().map_or("", Run::date);
     format!(
         "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" \
-         content=\"width=device-width,initial-scale=1\"><title>Maintainability scorecard, {date}\
-         </title><style>{}{CSS}{}</style></head><body><main><h1>Maintainability scorecard, \
-         {date}</h1><p class=\"meta\">{} runs, of commits from {} to {date}, in {} series. The \
-         latest is run <code>{}</code> of <code>{}</code>, committed {}. Advisory: no gate reads \
-         this page. Read the trend, not the absolute score.</p>",
+         content=\"width=device-width,initial-scale=1\"><title>Maintainability scorecard \
+         ({date})</title><style>{}{CSS}{}</style></head><body><main class=\"page\"><h1>\
+         Maintainability scorecard ({date})</h1><p class=\"lede\">Built from {} {} covering \
+         commits dated {} through {date}, grouped into {} {}. Newest: run <code>{}</code>, \
+         commit <code>{}</code>, committed {}. This page is informational only; nothing gates \
+         on it, and the direction the score moves says more than its level.</p>",
         palette::css(),
         shade_css(),
         runs.len(),
+        plural(runs.len(), "run", "runs"),
         esc(first),
         latest.series + 1,
+        plural(latest.series + 1, "series", "series"),
         esc(&latest.name),
         esc(&latest.rev),
         esc(&latest.committed),
         date = esc(latest.date()),
     )
+}
+
+/// `one` when `n` is 1, else `many`.
+fn plural(n: usize, one: &'static str, many: &'static str) -> &'static str {
+    if n == 1 { one } else { many }
 }
 
 /// The run before `latest` when it is in the same series.
@@ -88,17 +110,18 @@ fn previous(runs: &[Run]) -> Option<&Run> {
     (before.series == latest.series).then_some(before)
 }
 
-fn tiles(runs: &[Run], latest: &Run) -> String {
+fn summary(runs: &[Run], latest: &Run) -> String {
     let value = latest
         .score
-        .map_or_else(|| "withheld".to_owned(), |v| number(v, 1));
+        .map_or_else(|| "none".to_owned(), |v| number(v, 1));
     let why = if latest.score.is_some() {
-        "of 100".to_owned()
+        "out of 100".to_owned()
     } else {
         format!(
-            "partial score {} over the metrics read; not measured: {}",
-            shown(latest.partial_score),
-            esc(&latest.missing.join(", "))
+            "no full score because some enabled metrics have no reading ({}); over the metrics \
+             that do, the score is {}",
+            esc(&latest.missing.join(", ")),
+            shown(latest.partial_score)
         )
     };
     let since = match previous(runs) {
@@ -110,23 +133,20 @@ fn tiles(runs: &[Run], latest: &Run) -> String {
         Some(_) => String::new(),
         None => "; the first run of its series".to_owned(),
     };
-    format!(
-        "<div class=\"tiles\"><div class=\"tile\"><span>Score</span><b>{value}</b>\
-         <span>{why}{since}</span></div></div>"
-    )
+    format!("<p class=\"stat\">Score <strong>{value}</strong> <small>{why}{since}</small></p>")
 }
 
 fn table(caption: &str, head: &[(&str, bool)], rows: &[Vec<String>]) -> String {
-    let mut out = format!("<div class=\"wide\"><table><caption>{caption}</caption><thead><tr>");
+    let mut out = format!("<div class=\"scroll\"><table><caption>{caption}</caption><thead><tr>");
     for (name, numeric) in head {
-        let class = if *numeric { " class=\"n\"" } else { "" };
+        let class = if *numeric { " class=\"num\"" } else { "" };
         put!(out, "<th scope=\"col\"{class}>{name}</th>");
     }
     out.push_str("</tr></thead><tbody>");
     for row in rows {
         out.push_str("<tr>");
         for (cell, (_, numeric)) in row.iter().zip(head) {
-            let class = if *numeric { " class=\"n\"" } else { "" };
+            let class = if *numeric { " class=\"num\"" } else { "" };
             put!(out, "<td{class}>{cell}</td>");
         }
         out.push_str("</tr>");
@@ -148,22 +168,22 @@ fn score_section(runs: &[Run]) -> String {
                 ),
                 (run.series + 1).to_string(),
                 run.score
-                    .map_or_else(|| "withheld".to_owned(), |v| number(v, 1)),
+                    .map_or_else(|| "none".to_owned(), |v| number(v, 1)),
                 shown(run.partial_score),
                 esc(&run.missing.join(", ")),
             ]
         })
         .collect();
     format!(
-        "<h2>Score by run</h2><p class=\"note\">Across is the runs in commit order, oldest on the \
-         left, one even step apart however much time lies between them. Up is the score, 0 to \
-         100. A line joins consecutive runs of one series; it breaks where a run withheld its \
-         score, and a dashed rule marks where a new series starts, because a run measured under \
-         a different configuration is not comparable with the one before. Hover over a dot for \
-         its value.</p>{}{}",
+        "<section><h2>Score history</h2><p class=\"explain\">Runs are placed left to right in \
+         commit order at equal spacing, regardless of the dates between them; height is the \
+         score on a 0&#8211;100 scale. Points of the same series are connected. The connection \
+         stops at any run that has no full score and at every series boundary, which a dashed \
+         vertical rule marks: runs measured under different configurations are not comparable. \
+         Each point's tooltip gives its score.</p>{}{}</section>",
         charts::score_chart(runs),
         table(
-            "The score by run, newest first",
+            "Score per run (newest at the top)",
             &[
                 ("commit date", false),
                 ("run", false),
@@ -171,14 +191,14 @@ fn score_section(runs: &[Run]) -> String {
                 ("series", true),
                 ("score", true),
                 ("partial score", true),
-                ("not measured", false),
+                ("metrics without a reading", false),
             ],
             &rows,
         )
     )
 }
 
-/// Every metric id the runs record, in the order of the scorecard the tool was ported from.
+/// Every metric id the runs record, ordered by origin (`D` number), unknown origins last.
 fn metric_ids(runs: &[Run]) -> Vec<String> {
     let mut ids: Vec<(u32, String)> = Vec::new();
     for run in runs.iter().rev() {
@@ -211,8 +231,8 @@ fn definition(id: &str) -> String {
 fn metric_row(id: &str, latest: &Run, before: Option<&Run>) -> Vec<String> {
     let row = latest.metric(id);
     let moved = match (row, before) {
-        (None, _) => "not measured this run".to_owned(),
-        (Some(_), None) => "first run of its series".to_owned(),
+        (None, _) => "absent from this run".to_owned(),
+        (Some(_), None) => "nothing earlier in this series".to_owned(),
         (Some(row), Some(before)) => {
             let was = before.metric(id);
             format!(
@@ -223,9 +243,9 @@ fn metric_row(id: &str, latest: &Run, before: Option<&Run>) -> Vec<String> {
         }
     };
     let value = row.map_or_else(
-        || "not recorded".to_owned(),
+        || "absent".to_owned(),
         |r| match (&r.value, &r.reason) {
-            (None, Some(reason)) => format!("not measured: {}", esc(reason)),
+            (None, Some(reason)) => format!("no reading: {}", esc(reason)),
             _ => shown(r.value),
         },
     );
@@ -249,21 +269,23 @@ fn latest_metrics(runs: &[Run], latest: &Run, ids: &[String]) -> String {
         .map(|id| metric_row(id, latest, before))
         .collect();
     let against = before.map_or_else(
-        || "The latest run is the first of its series, so there is no change to show.".to_owned(),
+        || "No earlier run shares this run's series, so no change column is filled.".to_owned(),
         |b| {
             format!(
-                "Change is against run <code>{}</code> of {}.",
+                "Changes compare with run <code>{}</code> ({}).",
                 esc(&b.name),
                 esc(b.date())
             )
         },
     );
     format!(
-        "<h2>The metrics at the latest run</h2><p class=\"note\">{against} A metric scores 100 at \
-         green or better and 0 at red or worse, linear between; the score is the weighted \
-         mean.</p>{}",
+        "<section><h2>Metrics in the newest run</h2><p class=\"explain\">{against} Each metric \
+         earns a score from where its value sits relative to its two bounds: 100 when the value \
+         is at the green bound or better, 0 when it is at the red bound or worse, and a \
+         proportional amount for anything in between. The overall score averages those, each \
+         weighted by its weight.</p>{}</section>",
         table(
-            "Each metric at the latest run",
+            "Metrics in the newest run",
             &[
                 ("id", false),
                 ("what it counts", false),
@@ -279,34 +301,38 @@ fn latest_metrics(runs: &[Run], latest: &Run, ids: &[String]) -> String {
     )
 }
 
+fn band_figure(runs: &[Run], id: &str) -> String {
+    let latest = runs.last().and_then(|run| run.metric(id));
+    let bounds = latest.map_or_else(String::new, |r| {
+        format!(
+            "; green {}, red {}, weight {}",
+            number(r.green, 3),
+            number(r.red, 3),
+            r.weight
+        )
+    });
+    format!(
+        "<figure><figcaption><code>{}</code> {}<br><small>newest {}{bounds}</small>\
+         </figcaption>{}</figure>",
+        esc(id),
+        definition(id),
+        shown(latest.and_then(|r| r.value)),
+        charts::band_chart(runs, id)
+    )
+}
+
 fn bands_section(runs: &[Run], ids: &[String]) -> String {
     let mut out = String::from(
-        "<h2>Each metric by run, on its band</h2><p class=\"note\">Each panel runs from the \
-         metric's green bound, the lower line, to its red bound, the upper line, each run placed \
-         between its own bounds, so every panel has the same shape whatever its unit. A value past \
-         a bound is drawn just beyond its line. Every metric is lower-is-better: a line moving down \
-         is improving. Lines break where a series starts or a run did not measure the \
-         metric.</p><div class=\"multiples\">",
+        "<section><h2>Metric trends against their bounds</h2><p class=\"explain\">In every panel \
+         the lower rule is the green bound and the upper rule the red bound. Each run's value is \
+         plotted relative to the bounds that run used, which gives every panel the same scale \
+         whatever the metric's unit. Values outside the bounds are pinned to a margin just past \
+         the nearer rule. Lower is better for all metrics, so a falling line is an \
+         improvement. The line stops at a series boundary and at any run without a reading for \
+         that metric.</p><div class=\"panels\">",
     );
     for id in ids {
-        let latest = runs.last().and_then(|run| run.metric(id));
-        let bounds = latest.map_or_else(String::new, |r| {
-            format!(
-                "green {}, red {}, weight {}",
-                number(r.green, 3),
-                number(r.red, 3),
-                r.weight
-            )
-        });
-        put!(
-            out,
-            "<figure><figcaption><code>{}</code> {}<br><span class=\"note\">latest {}; {bounds}\
-             </span></figcaption>{}</figure>",
-            esc(id),
-            definition(id),
-            shown(latest.and_then(|r| r.value)),
-            charts::band_chart(runs, id)
-        );
+        out.push_str(&band_figure(runs, id));
     }
     out.push_str("</div>");
     let mut head: Vec<(&str, bool)> = vec![("commit date", false), ("run", false)];
@@ -327,13 +353,13 @@ fn bands_section(runs: &[Run], ids: &[String]) -> String {
             row
         })
         .collect();
-    out + &table("Each metric by run, newest first", &head, &rows)
+    out + &table("Metric values per run (newest at the top)", &head, &rows) + "</section>"
 }
 
 fn files_section(latest: &Run) -> String {
     if latest.files.is_empty() {
-        return "<h2>Where the code is</h2><p class=\"note\">The latest run sized no files, so \
-                there is nothing to draw.</p>"
+        return "<section><h2>Files by size and churn</h2><p class=\"explain\">The newest run \
+                recorded no sized files, so this section is empty.</p></section>"
             .to_owned();
     }
     let groups = files::cells(&latest.files);
@@ -346,25 +372,25 @@ fn files_section(latest: &Run) -> String {
                 format!("<code>{}</code>", esc(&c.name)),
                 number(as_f64(c.lines), 0),
                 number(c.commits, 1),
-                c.ccn
-                    .map_or_else(|| "not recorded".to_owned(), |v| number(v, 0)),
+                c.ccn.map_or_else(|| "absent".to_owned(), |v| number(v, 0)),
             ]
         })
         .collect();
     let mut out = format!(
-        "<h2>Where the code is, and where the changes land</h2><p class=\"note\">The latest run's \
-         sized files, grouped by their first two directories. A cell's area is its nonblank lines \
-         and its shade its commits in the history window. The {} largest files are cells of their \
-         own; a group's other files are one cell, shaded by their mean commits weighted by lines. \
-         Hover over a cell for its numbers.</p>{}{}{}",
+        "<section><h2>Files by size and churn</h2><p class=\"explain\">Every file the newest run \
+         sized, boxed by the first two directory levels of its path. A rectangle's size is \
+         proportional to the file's nonblank lines, and its colour gives how many commits in \
+         the history window touched it. The {} biggest files each get their own rectangle; the \
+         remaining files in a box share one rectangle, coloured by their average commit count \
+         weighted by line count. Each rectangle's tooltip gives its figures.</p>{}{}{}</section>",
         files::OWN_CELLS,
         files::legend(),
         files::treemap(&groups),
         table(
-            &format!("The treemap's {} cells, by group", cells.len()),
+            &format!("All {} treemap rectangles, box by box", cells.len()),
             &[
-                ("group", false),
-                ("cell", false),
+                ("box", false),
+                ("rectangle", false),
                 ("nonblank lines", true),
                 ("commits", true),
                 ("summed CCN", true),
@@ -390,17 +416,19 @@ fn scatter_section(latest: &Run) -> String {
         })
         .collect();
     format!(
-        "<h2>Size against churn</h2><p class=\"note\">Right is more commits in the history window \
-         and up is more nonblank lines, both on log scales, so each step along an axis \
-         multiplies. A file far to the top right is large and changes often: where a split pays \
-         most. {} files with a commit in the window are plotted, at most {}, the largest lines \
-         times commits first; {} sized files had no commit in the window or no line.</p>{}{}",
+        "<section><h2>Size against churn</h2><p class=\"explain\">Horizontal position is the commit \
+         count in the history window; vertical position is nonblank lines. Both axes are \
+         logarithmic, so equal distances stand for equal ratios. A file toward the upper right \
+         is both big and frequently edited, which makes it the likeliest candidate for \
+         splitting. Shown: {} files that changed in the window, capped at {} and chosen by \
+         lines times commits. Not shown: {} sized files with zero commits or zero lines.</p>\
+         {}{}</section>",
         points.len(),
         files::SCATTER_POINTS,
         files::unplottable(&latest.files),
         files::scatter(&points, latest.large_file_lines()),
         table(
-            "The plotted files, largest lines times commits first",
+            "Plotted files, highest lines times commits first",
             &[("file", false), ("commits", true), ("nonblank lines", true)],
             &rows,
         )
@@ -417,20 +445,19 @@ fn largest_section(all: &[FileRow]) -> String {
                 (*why).to_owned(),
                 number(as_f64(f.lines), 0),
                 f.commits.to_string(),
-                f.ccn
-                    .map_or_else(|| "not recorded".to_owned(), |v| number(v, 0)),
+                f.ccn.map_or_else(|| "absent".to_owned(), |v| number(v, 0)),
             ]
         })
         .collect();
     format!(
-        "<h2>The largest and busiest files</h2><p class=\"note\">The {n} files with the most \
-         nonblank lines and the {n} with the most commits in the history window, ranked by lines \
-         times commits.</p>{}",
+        "<section><h2>Biggest and most-changed files</h2><p class=\"explain\">The top {n} files by \
+         nonblank lines merged with the top {n} by commit count in the history window, then \
+         sorted by lines times commits.</p>{}</section>",
         table(
-            "The largest and busiest files",
+            "Biggest and most-changed files",
             &[
                 ("file", false),
-                ("listed as", false),
+                ("in the top by", false),
                 ("nonblank lines", true),
                 ("commits", true),
                 ("summed CCN", true),
@@ -443,9 +470,9 @@ fn largest_section(all: &[FileRow]) -> String {
 
 fn series_section(runs: &[Run]) -> String {
     let mut out = String::from(
-        "<h2>Series</h2><p class=\"note\">A series is a stretch of consecutive runs measured under \
-         one configuration. Changing a band, a weight, a path set or the metrics measured starts \
-         a new one.</p>",
+        "<section><h2>Series</h2><p class=\"explain\">Consecutive runs recorded with an \
+         identical configuration form a series. Any edit to bands, weights, path sets or the \
+         enabled metrics begins another one. Open a series to read its configuration.</p>",
     );
     for (index, run) in runs.iter().enumerate() {
         if index > 0 && runs[index - 1].series == run.series {
@@ -456,16 +483,17 @@ fn series_section(runs: &[Run]) -> String {
             .iter()
             .find(|r| r.configuration == run.configuration)
             .map_or_else(String::new, |r| {
-                format!(", the same configuration as series {}", r.series + 1)
+                format!("; configuration identical to series {}", r.series + 1)
             });
         put!(
             out,
-            "<details><summary>Series {}: {members} runs from {}{same}</summary><pre>{}</pre>\
+            "<details><summary>Series {}: {members} {} starting {}{same}</summary><pre>{}</pre>\
              </details>",
             run.series + 1,
+            plural(members, "run", "runs"),
             esc(run.date()),
             esc(&run.config_text)
         );
     }
-    out
+    out + "</section>"
 }
