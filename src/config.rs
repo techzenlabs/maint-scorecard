@@ -1,0 +1,301 @@
+//! What a repository tells the scorecard about itself: which paths are product, tooling, docs and
+//! build configuration, and any band or weight it moves.
+//!
+//! Read from `maint-scorecard.toml` at the root of the measured commit, so a commit is measured
+//! under the configuration it carried, or from a file named on the command line. A missing file
+//! means every default. Unknown keys are refused: a typo must not silently fall back to a default.
+
+use std::collections::BTreeMap;
+
+use globset::{Glob, GlobBuilder, GlobSet, GlobSetBuilder};
+use serde::{Deserialize, Serialize};
+
+use crate::error::Refusal;
+use crate::metric::Metric;
+
+pub const FILE_NAME: &str = "maint-scorecard.toml";
+
+/// A set of glob patterns over repository paths. `*` stays inside one path component and `**`
+/// crosses them, so `**/*.rs` matches every Rust file, at the root too.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(try_from = "Vec<String>", into = "Vec<String>")]
+pub struct PathSet {
+    patterns: Vec<String>,
+    set: GlobSet,
+}
+
+impl PathSet {
+    #[must_use]
+    pub fn is_match(&self, path: &str) -> bool {
+        self.set.is_match(path)
+    }
+
+    #[must_use]
+    pub fn patterns(&self) -> &[String] {
+        &self.patterns
+    }
+}
+
+impl TryFrom<Vec<String>> for PathSet {
+    type Error = globset::Error;
+
+    fn try_from(patterns: Vec<String>) -> Result<Self, Self::Error> {
+        let mut builder = GlobSetBuilder::new();
+        for pattern in &patterns {
+            builder.add(glob(pattern)?);
+        }
+        Ok(Self {
+            set: builder.build()?,
+            patterns,
+        })
+    }
+}
+
+impl From<PathSet> for Vec<String> {
+    fn from(set: PathSet) -> Self {
+        set.patterns
+    }
+}
+
+fn glob(pattern: &str) -> Result<Glob, globset::Error> {
+    GlobBuilder::new(pattern).literal_separator(true).build()
+}
+
+fn set(patterns: &[&str]) -> PathSet {
+    let owned: Vec<String> = patterns.iter().map(|p| (*p).to_owned()).collect();
+    // The defaults are literals in this file and covered by a test; an invalid one is a bug here.
+    PathSet::try_from(owned).unwrap_or_else(|_| PathSet {
+        patterns: Vec::new(),
+        set: GlobSet::empty(),
+    })
+}
+
+/// The path sets every metric reads.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Paths {
+    /// Never measured: vendored and minified files.
+    pub exclude: PathSet,
+    /// Source code: complexity, comments, suppressions.
+    pub code: PathSet,
+    /// Files whose size is counted for the large-files metric.
+    pub sized: PathSet,
+    /// The product: what the tooling ratio divides by and what a process commit does not touch.
+    pub product: PathSet,
+    /// Non-Rust product files counted as product lines. A Rust file under `src/` counts up to
+    /// its first `#[cfg(test)]`; other Rust files in the product are tests, benches or examples.
+    pub product_lines: PathSet,
+    /// Tooling: scripts, xtasks and internal tools, the tooling ratio's numerator.
+    pub tooling: PathSet,
+    /// Current-state documentation.
+    pub docs: PathSet,
+    /// Documentation that is a record rather than a description: plans, changelogs, exports.
+    pub docs_exclude: PathSet,
+    /// Files every agent session loads.
+    pub agent_files: PathSet,
+    /// Build and CI configuration, whose comment lines start with `#`.
+    pub build_config: PathSet,
+    /// The top-level directories a backticked path in the docs must start with to be checked.
+    /// Empty means every top-level directory the tree holds.
+    pub path_roots: Vec<String>,
+}
+
+impl Default for Paths {
+    fn default() -> Self {
+        Self {
+            exclude: set(&["**/vendor/**", "**/*.min.*"]),
+            code: set(&["**/*.rs", "**/*.py", "**/*.js", "**/*.ts"]),
+            sized: set(&[
+                "**/*.rs", "**/*.py", "**/*.js", "**/*.ts", "**/*.sh", "**/*.nix",
+            ]),
+            product: set(&[
+                "src/**",
+                "crates/**",
+                "apps/**",
+                "migrations/**",
+                "sql/**",
+                "assets/**",
+                "templates/**",
+            ]),
+            product_lines: set(&["**/*.html", "**/*.css", "**/*.js", "**/*.ts", "**/*.sql"]),
+            tooling: set(&[
+                "scripts/**/*.{py,js,ts,sh,rs}",
+                "xtask/**/*.rs",
+                "tools/**/*.rs",
+            ]),
+            docs: set(&["**/*.md"]),
+            docs_exclude: set(&["**/CHANGELOG.md"]),
+            agent_files: set(&["AGENTS.md", "CLAUDE.md"]),
+            build_config: set(&[
+                "justfile",
+                "Justfile",
+                "Makefile",
+                "flake.nix",
+                "nix/**",
+                ".github/**",
+            ]),
+            path_roots: Vec::new(),
+        }
+    }
+}
+
+/// A language family whose repeated line windows count as copies: its files and the prefix its
+/// comment lines start with, which the comparison skips.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WindowFamily {
+    pub name: String,
+    pub files: PathSet,
+    pub comment: String,
+}
+
+fn default_families() -> Vec<WindowFamily> {
+    let family = |name: &str, files: &[&str], comment: &str| WindowFamily {
+        name: name.to_owned(),
+        files: set(files),
+        comment: comment.to_owned(),
+    };
+    vec![
+        family("sql", &["**/*.sql"], "--"),
+        family("templates", &["**/templates/**/*.html"], "{#"),
+        family("hcl", &["**/*.tf", "**/*.hcl"], "#"),
+        family("ci", &[".github/**/*.yml", ".github/**/*.yaml"], "#"),
+    ]
+}
+
+/// The thresholds the counts use.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Thresholds {
+    /// A file over this many nonblank lines is large.
+    pub large_file_lines: u64,
+    /// The history window, in days, that commit counts read.
+    pub history_days: u32,
+    /// The width, in normalized lines, of a window that counts as copied when it repeats.
+    pub window_lines: usize,
+    /// The bound on the regular files' total size the tree read accepts.
+    pub max_tree_bytes: u64,
+}
+
+impl Default for Thresholds {
+    fn default() -> Self {
+        Self {
+            large_file_lines: 1500,
+            history_days: 90,
+            window_lines: 10,
+            max_tree_bytes: 1024 * 1024 * 1024,
+        }
+    }
+}
+
+/// A repository's change to one metric's band, weight, or whether it is measured at all.
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Override {
+    pub green: Option<f64>,
+    pub red: Option<f64>,
+    pub weight: Option<u32>,
+    pub enabled: Option<bool>,
+}
+
+/// A metric's band and weight once the repository's override is applied. Linear between green
+/// (scores 100) and red (scores 0), clamped.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+pub struct Band {
+    pub green: f64,
+    pub red: f64,
+    pub weight: u32,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Config {
+    pub paths: Paths,
+    pub thresholds: Thresholds,
+    pub window_families: Vec<WindowFamily>,
+    /// Keyed by the metric's id, such as `large_files`.
+    pub metrics: BTreeMap<String, Override>,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            paths: Paths::default(),
+            thresholds: Thresholds::default(),
+            window_families: default_families(),
+            metrics: BTreeMap::new(),
+        }
+    }
+}
+
+impl Config {
+    /// Parse `text`, naming `origin` in a refusal, and check every metric override.
+    ///
+    /// # Errors
+    ///
+    /// Refuses TOML that does not parse, an unknown key, an invalid glob, an override naming no
+    /// metric, and a band whose green and red are not two different finite numbers.
+    pub fn parse(text: &str, origin: &str) -> Result<Self, Refusal> {
+        let refuse = |message: String| Refusal::Config {
+            origin: origin.to_owned(),
+            message,
+        };
+        let config: Self = toml::from_str(text).map_err(|error| refuse(error.to_string()))?;
+        for id in config.metrics.keys() {
+            if Metric::from_id(id).is_none() {
+                let known: Vec<&str> = Metric::ALL.iter().map(|m| m.id()).collect();
+                return Err(refuse(format!(
+                    "no metric is called {id}; the metrics are {}",
+                    known.join(", ")
+                )));
+            }
+        }
+        for metric in Metric::ALL {
+            let band = config.band(metric);
+            let width = (band.red - band.green).abs();
+            if !band.green.is_finite()
+                || !band.red.is_finite()
+                || width.partial_cmp(&0.0) != Some(std::cmp::Ordering::Greater)
+            {
+                return Err(refuse(format!(
+                    "{}: green and red must be two different finite numbers, not {} and {}",
+                    metric.id(),
+                    band.green,
+                    band.red
+                )));
+            }
+        }
+        Ok(config)
+    }
+
+    #[must_use]
+    pub fn band(&self, metric: Metric) -> Band {
+        let base = metric.default_band();
+        let over = self.metrics.get(metric.id()).copied().unwrap_or_default();
+        Band {
+            green: over.green.unwrap_or(base.green),
+            red: over.red.unwrap_or(base.red),
+            weight: over.weight.unwrap_or(base.weight),
+        }
+    }
+
+    #[must_use]
+    pub fn enabled(&self, metric: Metric) -> bool {
+        self.metrics
+            .get(metric.id())
+            .and_then(|over| over.enabled)
+            .unwrap_or(true)
+    }
+
+    /// The configuration as TOML, for `maint-scorecard defaults` and the measurement's record.
+    ///
+    /// # Errors
+    ///
+    /// Refuses a configuration TOML cannot represent, which a parsed one never is.
+    pub fn to_toml(&self) -> Result<String, Refusal> {
+        toml::to_string(self).map_err(|error| Refusal::Config {
+            origin: "the resolved configuration".to_owned(),
+            message: error.to_string(),
+        })
+    }
+}

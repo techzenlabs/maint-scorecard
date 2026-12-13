@@ -1,0 +1,365 @@
+//! Each metric's reading from a tree and its history.
+//!
+//! A reading is a value with the counts it came from, or the reason there is none. A share whose
+//! whole is empty reads 0, since nothing was there to be bad. A ratio that can exceed any bound
+//! (configuration comments per line, tooling per product line) reads 0 when both sides are
+//! empty too, but has no reading when only its denominator is: comments with no configuration,
+//! or tooling with no product, is a value no band can place. A missing reading leaves the run
+//! without a score rather than a guess.
+
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+
+use regex::Regex;
+
+use crate::config::{Config, PathSet, WindowFamily};
+use crate::history::History;
+use crate::metric::Metric;
+use crate::tree::{Tree, nonblank};
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Reading {
+    /// A value with the counts behind it; a plain count has no denominator.
+    Value {
+        value: f64,
+        numerator: u64,
+        denominator: Option<u64>,
+    },
+    Missing {
+        reason: String,
+    },
+}
+
+impl Reading {
+    fn count(n: u64) -> Self {
+        Self::Value {
+            value: as_f64(n),
+            numerator: n,
+            denominator: None,
+        }
+    }
+
+    /// `scale × part / whole`; an empty whole reads 0.
+    fn share(part: u64, whole: u64, scale: f64) -> Self {
+        let value = if whole == 0 {
+            0.0
+        } else {
+            scale * as_f64(part) / as_f64(whole)
+        };
+        Self::Value {
+            value,
+            numerator: part,
+            denominator: Some(whole),
+        }
+    }
+
+    /// `part / whole`; both empty reads 0, and an empty whole under a part has no reading.
+    fn ratio(part: u64, whole: u64, empty: &str) -> Self {
+        if whole == 0 && part == 0 {
+            return Self::share(0, 0, 1.0);
+        }
+        if whole == 0 {
+            return Self::Missing {
+                reason: empty.to_owned(),
+            };
+        }
+        Self::Value {
+            value: as_f64(part) / as_f64(whole),
+            numerator: part,
+            denominator: Some(whole),
+        }
+    }
+}
+
+#[expect(
+    clippy::cast_precision_loss,
+    reason = "line and word counts stay far below 2^52"
+)]
+fn as_f64(n: u64) -> f64 {
+    n as f64
+}
+
+fn len(n: usize) -> u64 {
+    u64::try_from(n).unwrap_or(u64::MAX)
+}
+
+/// The tree's paths a measurement may read: in `set` and not excluded.
+fn select<'a>(
+    tree: &'a Tree,
+    config: &'a Config,
+    set: &'a PathSet,
+) -> impl Iterator<Item = &'a str> {
+    tree.files()
+        .filter(move |p| set.is_match(p) && !config.paths.exclude.is_match(p))
+}
+
+/// The facts the readings share and the report draws: per sized file, its nonblank lines and
+/// how many of the window's commits touched it.
+#[derive(Debug, Default)]
+pub struct Facts {
+    pub sizes: BTreeMap<String, u64>,
+    pub touches: HashMap<String, u64>,
+}
+
+impl Facts {
+    #[must_use]
+    pub fn gather(tree: &Tree, config: &Config, history: &History) -> Self {
+        let sizes = select(tree, config, &config.paths.sized)
+            .map(|p| (p.to_owned(), tree.nonblank(p)))
+            .collect();
+        let mut touches: HashMap<String, u64> = HashMap::new();
+        for path in history.commits.iter().flatten() {
+            *touches.entry(path.clone()).or_default() += 1;
+        }
+        Self { sizes, touches }
+    }
+}
+
+/// The reading of one metric.
+#[must_use]
+pub fn read(
+    metric: Metric,
+    tree: &Tree,
+    config: &Config,
+    history: &History,
+    facts: &Facts,
+) -> Reading {
+    match metric {
+        Metric::WindowClones => window_clones(tree, config),
+        Metric::LargeFiles => large_files(facts, config.thresholds.large_file_lines),
+        Metric::IssueCitations => issue_citations(tree, config),
+        Metric::ConfigComments => config_comments(tree, config),
+        Metric::DocWords => Reading::count(words(tree, docs(tree, config))),
+        Metric::AgentFileWords => {
+            Reading::count(words(tree, select(tree, config, &config.paths.agent_files)))
+        }
+        Metric::StaleDocPaths => stale_doc_paths(tree, config),
+        Metric::ToolingRatio => tooling_ratio(tree, config),
+        Metric::ProcessCommits => process_commits(history, &config.paths.product),
+        Metric::Suppressions => suppressions(tree, config),
+    }
+}
+
+fn docs<'a>(tree: &'a Tree, config: &'a Config) -> impl Iterator<Item = &'a str> {
+    select(tree, config, &config.paths.docs).filter(|p| !config.paths.docs_exclude.is_match(p))
+}
+
+#[must_use]
+pub fn words<'a>(tree: &Tree, paths: impl Iterator<Item = &'a str>) -> u64 {
+    paths
+        .map(|p| len(tree.text(p).split_whitespace().count()))
+        .sum()
+}
+
+fn window_clones(tree: &Tree, config: &Config) -> Reading {
+    let width = config.thresholds.window_lines.max(1);
+    let (mut repeated, mut total) = (0, 0);
+    for family in &config.window_families {
+        let (r, t) = family_windows(tree, config, family, width);
+        repeated += r;
+        total += t;
+    }
+    Reading::share(repeated, total, 100.0)
+}
+
+/// One family's lines inside a repeated window, and its normalized lines.
+fn family_windows(tree: &Tree, config: &Config, family: &WindowFamily, width: usize) -> (u64, u64) {
+    let mut seen: HashMap<String, Vec<(usize, usize)>> = HashMap::new();
+    let mut total = 0;
+    let files: Vec<&str> = select(tree, config, &family.files).collect();
+    for (index, path) in files.iter().enumerate() {
+        let lines: Vec<String> = tree
+            .lines(path)
+            .map(|line| line.split_whitespace().collect::<Vec<_>>().join(" "))
+            .filter(|line| !line.is_empty() && !line.starts_with(&family.comment))
+            .collect();
+        total += len(lines.len());
+        for (start, window) in lines.windows(width).enumerate() {
+            seen.entry(window.join("\n"))
+                .or_default()
+                .push((index, start));
+        }
+    }
+    let mut covered = BTreeSet::new();
+    for places in seen.values().filter(|places| places.len() > 1) {
+        for &(index, start) in places {
+            covered.extend((start..start + width).map(|line| (index, line)));
+        }
+    }
+    (len(covered.len()), total)
+}
+
+fn large_files(facts: &Facts, threshold: u64) -> Reading {
+    let total = facts.sizes.values().sum();
+    let big = facts.sizes.values().filter(|&&n| n > threshold).sum();
+    Reading::share(big, total, 100.0)
+}
+
+/// Whether `path` ends in `.ext`, in any case.
+#[must_use]
+pub fn has_extension(path: &str, ext: &str) -> bool {
+    std::path::Path::new(path)
+        .extension()
+        .is_some_and(|found| found.eq_ignore_ascii_case(ext))
+}
+
+/// The comment marks a code file's line comments start with, by its extension.
+fn comment_marks(path: &str) -> &'static [&'static str] {
+    match path.rsplit_once('.').map(|(_, ext)| ext) {
+        Some("rs") => &["//"],
+        Some("py" | "sh" | "nix" | "rb") => &["#"],
+        _ => &["//", "/*", "*"],
+    }
+}
+
+fn issue_citations(tree: &Tree, config: &Config) -> Reading {
+    let (mut cited, mut comments) = (0, 0);
+    for path in select(tree, config, &config.paths.code) {
+        let marks = comment_marks(path);
+        for line in tree.lines(path).map(str::trim) {
+            if marks.iter().any(|mark| line.starts_with(mark)) {
+                comments += 1;
+                cited += u64::from(cites_issue(line));
+            }
+        }
+    }
+    Reading::share(cited, comments, 100.0)
+}
+
+/// Whether `line` holds `#` and one to five digits standing alone: not after a word character
+/// or another `#`, and not followed by a word character.
+#[must_use]
+pub fn cites_issue(line: &str) -> bool {
+    let chars: Vec<char> = line.chars().collect();
+    let word = |c: char| c.is_alphanumeric() || c == '_';
+    chars.iter().enumerate().any(|(at, &c)| {
+        if c != '#'
+            || at
+                .checked_sub(1)
+                .and_then(|b| chars.get(b))
+                .is_some_and(|&b| word(b) || b == '#')
+        {
+            return false;
+        }
+        let digits = chars[at + 1..]
+            .iter()
+            .take_while(|d| d.is_ascii_digit())
+            .count();
+        (1..=5).contains(&digits) && chars.get(at + 1 + digits).is_none_or(|&next| !word(next))
+    })
+}
+
+fn config_comments(tree: &Tree, config: &Config) -> Reading {
+    let (mut comments, mut other) = (0, 0);
+    for path in select(tree, config, &config.paths.build_config) {
+        for line in tree.lines(path).map(str::trim).filter(|l| !l.is_empty()) {
+            if line.starts_with('#') {
+                comments += 1;
+            } else {
+                other += 1;
+            }
+        }
+    }
+    Reading::ratio(
+        comments,
+        other,
+        "the build configuration has no line that is not a comment",
+    )
+}
+
+fn stale_doc_paths(tree: &Tree, config: &Config) -> Reading {
+    let mut known: BTreeSet<&str> = BTreeSet::new();
+    for path in tree.files() {
+        known.insert(path);
+        known.extend(path.match_indices('/').map(|(at, _)| &path[..at]));
+    }
+    let roots: Vec<String> = if config.paths.path_roots.is_empty() {
+        let tops: BTreeSet<&str> = tree
+            .files()
+            .filter_map(|p| p.split_once('/').map(|(top, _)| top))
+            .collect();
+        tops.into_iter().map(str::to_owned).collect()
+    } else {
+        config
+            .paths
+            .path_roots
+            .iter()
+            .map(|root| root.trim_end_matches('/').to_owned())
+            .collect()
+    };
+    if roots.is_empty() {
+        return Reading::share(0, 0, 100.0);
+    }
+    let alternatives: Vec<String> = roots.iter().map(|root| regex::escape(root)).collect();
+    let Ok(pattern) = Regex::new(&format!(r"`((?:{})/[\w./-]+)`", alternatives.join("|"))) else {
+        return Reading::Missing {
+            reason: "the path roots do not form a pattern".to_owned(),
+        };
+    };
+    let (mut missing, mut found) = (0, 0);
+    for path in docs(tree, config) {
+        for capture in pattern.captures_iter(tree.text(path)) {
+            let reference = capture[1].trim_end_matches(['/', '.']);
+            found += 1;
+            missing += u64::from(!known.contains(reference));
+        }
+    }
+    Reading::share(missing, found, 100.0)
+}
+
+/// Nonblank product lines: a Rust file under `src/` up to its first `#[cfg(test)]` line, and
+/// every product file the `product_lines` set names.
+#[must_use]
+pub fn product_lines(tree: &Tree, config: &Config) -> u64 {
+    let mut total = 0;
+    for path in select(tree, config, &config.paths.product) {
+        let rust_source =
+            has_extension(path, "rs") && (path.starts_with("src/") || path.contains("/src/"));
+        if rust_source {
+            let body = tree
+                .lines(path)
+                .take_while(|line| line.trim() != "#[cfg(test)]");
+            total += nonblank(body);
+        } else if config.paths.product_lines.is_match(path) {
+            total += tree.nonblank(path);
+        }
+    }
+    total
+}
+
+fn tooling_ratio(tree: &Tree, config: &Config) -> Reading {
+    let tooling = select(tree, config, &config.paths.tooling)
+        .map(|p| tree.nonblank(p))
+        .sum();
+    Reading::ratio(
+        tooling,
+        product_lines(tree, config),
+        "the product holds no lines",
+    )
+}
+
+fn process_commits(history: &History, product: &PathSet) -> Reading {
+    let touched: Vec<_> = history
+        .commits
+        .iter()
+        .filter(|paths| !paths.is_empty())
+        .collect();
+    let process = touched
+        .iter()
+        .filter(|paths| !paths.iter().any(|p| product.is_match(p)))
+        .count();
+    Reading::share(len(process), len(touched.len()), 100.0)
+}
+
+fn suppressions(tree: &Tree, config: &Config) -> Reading {
+    let Ok(pattern) = Regex::new(r"#!?\[allow\(|# noqa|type: ignore") else {
+        return Reading::Missing {
+            reason: "the suppression pattern does not compile".to_owned(),
+        };
+    };
+    let (mut found, mut lines) = (0, 0);
+    for path in select(tree, config, &config.paths.code) {
+        found += len(pattern.find_iter(tree.text(path)).count());
+        lines += tree.nonblank(path);
+    }
+    Reading::share(found, lines, 10_000.0)
+}
