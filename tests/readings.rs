@@ -343,3 +343,31 @@ fn a_hotspot_meets_both_thresholds_and_files_not_in_the_window_are_not_one() {
         Vec::<String>::new()
     );
 }
+
+#[test]
+fn orphans_over_a_tree_with_no_disk_behind_it_has_no_reading_when_a_tool_must_read_it() {
+    let got = reading(
+        Metric::Orphans,
+        &[("justfile", "build:\n    true\n")],
+        &History::default(),
+        &Config::default(),
+    );
+    assert_eq!(
+        got,
+        Reading::Missing {
+            reason: "no tree on disk for the tools to read".to_owned()
+        }
+    );
+    let scripts = [
+        ("scripts/a.py", "x = 1\n"),
+        ("scripts/b.py", "import a\n"),
+        ("docs/x.md", "run scripts/b.py\n"),
+    ];
+    let got = reading(
+        Metric::Orphans,
+        &scripts,
+        &History::default(),
+        &Config::default(),
+    );
+    assert_eq!(got, value(0, None, 0.0));
+}

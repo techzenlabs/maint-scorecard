@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::Refusal;
 use crate::metric::Metric;
+use crate::tree::Tree;
 
 pub const FILE_NAME: &str = "maint-scorecard.toml";
 
@@ -294,6 +295,60 @@ impl TokenClones {
     }
 }
 
+/// What `flake_checks` evaluates: the flake's `checks` for one system.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Flake {
+    /// The system whose checks are counted, such as `x86_64-linux`.
+    pub system: String,
+}
+
+impl Default for Flake {
+    fn default() -> Self {
+        Self {
+            system: "x86_64-linux".to_owned(),
+        }
+    }
+}
+
+/// Where `ci_minutes` reads CI wall time. With no workflow the metric is off.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Ci {
+    /// The workflow `gh run list --workflow` names: its file name or its name.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub workflow: Option<String>,
+}
+
+/// What `orphans` looks for beyond cargo-machete's unused crates and the justfile's recipes.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Orphans {
+    /// Scripts that are orphans when nothing names them.
+    pub scripts: PathSet,
+    /// Scripts that are never orphans: libraries imported under another name.
+    pub scripts_exclude: PathSet,
+    /// The files a name in counts as a reference, besides the justfile; the justfile's own
+    /// recipes are references to each other.
+    pub references: PathSet,
+    /// The paths, relative to the root, vulture reads at 80% confidence. Empty turns vulture off.
+    pub python: Vec<String>,
+    /// What vulture skips: its `--exclude` patterns.
+    pub python_exclude: Vec<String>,
+}
+
+impl Default for Orphans {
+    fn default() -> Self {
+        Self {
+            scripts: set(&["scripts/**/*.{py,js,sh}"]),
+            scripts_exclude: set(&["**/lib/**"]),
+            references: set(&[".github/**", "nix/**", "scripts/**", "flake.nix", "**/*.md"]),
+            python: Vec::new(),
+            python_exclude: Vec::new(),
+        }
+    }
+}
+
 /// A repository's change to one metric's band, weight, or whether it is measured at all.
 #[derive(Clone, Copy, Debug, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -333,6 +388,9 @@ struct Written {
     thresholds: Thresholds,
     window_families: Vec<WindowFamily>,
     token_clones: TokenClones,
+    flake: Flake,
+    ci: Ci,
+    orphans: Orphans,
     /// Keyed by the metric's id, such as `large_files`.
     metrics: BTreeMap<String, Override>,
 }
@@ -344,8 +402,55 @@ impl Default for Written {
             thresholds: Thresholds::default(),
             window_families: default_families(),
             token_clones: TokenClones::default(),
+            flake: Flake::default(),
+            ci: Ci::default(),
+            orphans: Orphans::default(),
             metrics: BTreeMap::new(),
         }
+    }
+}
+
+impl Written {
+    /// The outside readings' settings, checked before anything runs: a system name nix can put
+    /// in an attribute path, a workflow that is not empty and one for an enabled `ci_minutes`,
+    /// and vulture paths that stay inside the tree.
+    fn check_outside(&self) -> Result<(), String> {
+        let system = &self.flake.system;
+        let attribute = |c: char| c.is_ascii_alphanumeric() || c == '_' || c == '-';
+        if system.is_empty() || !system.chars().all(attribute) {
+            return Err(format!(
+                "flake.system must be letters, digits, _ and -, not {system:?}"
+            ));
+        }
+        if self.ci.workflow.as_ref().is_some_and(String::is_empty) {
+            return Err("ci.workflow is empty; leave it out to turn ci_minutes off".to_owned());
+        }
+        let forced = self
+            .metrics
+            .get(Metric::CiMinutes.id())
+            .and_then(|over| over.enabled);
+        if forced == Some(true) && self.ci.workflow.is_none() {
+            return Err("ci_minutes is enabled but ci.workflow names no workflow".to_owned());
+        }
+        for path in &self.orphans.python {
+            let inside = std::path::Path::new(path).components().all(|part| {
+                matches!(
+                    part,
+                    std::path::Component::Normal(_) | std::path::Component::CurDir
+                )
+            });
+            if path.is_empty() || !inside {
+                return Err(format!(
+                    "orphans.python must name paths inside the tree, not {path:?}"
+                ));
+            }
+        }
+        if let Some(bad) = self.orphans.python_exclude.iter().find(|p| p.contains(',')) {
+            return Err(format!(
+                "orphans.python_exclude pattern {bad:?} holds a comma, which vulture splits on"
+            ));
+        }
+        Ok(())
     }
 }
 
@@ -363,6 +468,7 @@ impl TryFrom<Written> for Config {
 
     fn try_from(written: Written) -> Result<Self, String> {
         written.token_clones.check()?;
+        written.check_outside()?;
         if let Some(id) = written
             .metrics
             .keys()
@@ -423,7 +529,10 @@ impl Config {
     /// metric, a band with no finite nonzero width, a weight above [`MAX_WEIGHT`], a threshold
     /// outside its range (a zero `lizard_timeout_seconds` among them), token-clone settings outside
     /// their bounds, and a token-clone exclusion that is not one `.rs` or `.py` file inside the
-    /// scope or that gives no reason.
+    /// scope or that gives no reason, and an outside reading configured in a way it cannot run: a
+    /// `flake.system` that is not an attribute name, an empty `ci.workflow` or none for an enabled
+    /// `ci_minutes`, an `orphans.python` path outside the tree, and an `orphans.python_exclude`
+    /// pattern holding a comma.
     pub fn parse(text: &str, origin: &str) -> Result<Self, Refusal> {
         toml::from_str(text).map_err(|error| Refusal::Config {
             origin: origin.to_owned(),
@@ -452,6 +561,21 @@ impl Config {
     }
 
     #[must_use]
+    pub fn flake(&self) -> &Flake {
+        &self.written.flake
+    }
+
+    #[must_use]
+    pub fn ci(&self) -> &Ci {
+        &self.written.ci
+    }
+
+    #[must_use]
+    pub fn orphans(&self) -> &Orphans {
+        &self.written.orphans
+    }
+
+    #[must_use]
     pub fn band(&self, metric: Metric) -> Band {
         let base = metric.default_band();
         let over = self
@@ -467,13 +591,21 @@ impl Config {
         }
     }
 
+    /// Whether `metric` is part of the series measured over `tree`. An override decides when it
+    /// names one; otherwise `flake_checks` is on when the tree holds `flake.nix`, `ci_minutes`
+    /// when a workflow is configured, and every other metric always.
     #[must_use]
-    pub fn enabled(&self, metric: Metric) -> bool {
-        self.written
+    pub fn enabled(&self, metric: Metric, tree: &Tree) -> bool {
+        let named = self
+            .written
             .metrics
             .get(metric.id())
-            .and_then(|over| over.enabled)
-            .unwrap_or(true)
+            .and_then(|over| over.enabled);
+        named.unwrap_or_else(|| match metric {
+            Metric::FlakeChecks => tree.contains("flake.nix"),
+            Metric::CiMinutes => self.written.ci.workflow.is_some(),
+            _ => true,
+        })
     }
 
     /// The configuration as TOML, for `maint-scorecard defaults` and the measurement's record.

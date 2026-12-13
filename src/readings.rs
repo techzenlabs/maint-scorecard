@@ -18,6 +18,7 @@ use crate::error::Refusal;
 use crate::history::History;
 use crate::lizard::{self, Function, Lizard, Outcome};
 use crate::metric::Metric;
+use crate::outside;
 use crate::tree::{Tree, nonblank};
 
 #[derive(Clone, Debug, PartialEq)]
@@ -34,7 +35,7 @@ pub enum Reading {
 }
 
 impl Reading {
-    fn count(n: u64) -> Self {
+    pub(crate) fn count(n: u64) -> Self {
         Self::Value {
             value: as_f64(n),
             numerator: n,
@@ -82,12 +83,12 @@ fn as_f64(n: u64) -> f64 {
     n as f64
 }
 
-fn len(n: usize) -> u64 {
+pub(crate) fn len(n: usize) -> u64 {
     u64::try_from(n).unwrap_or(u64::MAX)
 }
 
 /// The tree's paths a measurement may read: in `set` and not excluded.
-fn select<'a>(
+pub(crate) fn select<'a>(
     tree: &'a Tree,
     config: &'a Config,
     set: &'a PathSet,
@@ -136,7 +137,8 @@ pub struct Inputs<'a> {
 ///
 /// Refuses when a metric's external tool fails: a failed reading is never a zero. The tool-free
 /// metrics never refuse, save `token_clones` when the Rust grammar built into this tool does not
-/// load; a source the token-clone inventory cannot read leaves that metric unread instead.
+/// load; a source the token-clone inventory cannot read leaves that metric unread instead. The
+/// outside ones are in [`outside`].
 pub fn read(metric: Metric, inputs: &Inputs<'_>) -> Result<Reading, Refusal> {
     let Inputs {
         tree,
@@ -148,6 +150,9 @@ pub fn read(metric: Metric, inputs: &Inputs<'_>) -> Result<Reading, Refusal> {
     } = *inputs;
     Ok(match metric {
         Metric::TokenClones => crate::clones::reading(tree, config)?.0,
+        Metric::FlakeChecks => return outside::flake_checks(inputs),
+        Metric::CiMinutes => return outside::ci_minutes(inputs),
+        Metric::Orphans => return outside::orphans(inputs).map(|(reading, _)| reading),
         Metric::WindowClones => window_clones(tree, config),
         Metric::ComplexFunctions => match functions(inputs)? {
             Ok(functions) => {

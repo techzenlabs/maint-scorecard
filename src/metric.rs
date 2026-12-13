@@ -19,13 +19,16 @@ pub enum Metric {
     AgentFileWords,
     StaleDocPaths,
     ToolingRatio,
+    FlakeChecks,
     ProcessCommits,
+    CiMinutes,
+    Orphans,
     Suppressions,
 }
 
 impl Metric {
     /// In the order a measurement reports them.
-    pub const ALL: [Self; 13] = [
+    pub const ALL: [Self; 16] = [
         Self::TokenClones,
         Self::WindowClones,
         Self::ComplexFunctions,
@@ -37,7 +40,10 @@ impl Metric {
         Self::AgentFileWords,
         Self::StaleDocPaths,
         Self::ToolingRatio,
+        Self::FlakeChecks,
         Self::ProcessCommits,
+        Self::CiMinutes,
+        Self::Orphans,
         Self::Suppressions,
     ];
 
@@ -56,7 +62,10 @@ impl Metric {
             Self::AgentFileWords => "agent_file_words",
             Self::StaleDocPaths => "stale_doc_paths",
             Self::ToolingRatio => "tooling_ratio",
+            Self::FlakeChecks => "flake_checks",
             Self::ProcessCommits => "process_commits",
+            Self::CiMinutes => "ci_minutes",
+            Self::Orphans => "orphans",
             Self::Suppressions => "suppressions",
         }
     }
@@ -82,7 +91,10 @@ impl Metric {
             Self::AgentFileWords => "D9",
             Self::StaleDocPaths => "D10",
             Self::ToolingRatio => "D11",
+            Self::FlakeChecks => "D13",
             Self::ProcessCommits => "D14",
+            Self::CiMinutes => "D15",
+            Self::Orphans => "D16",
             Self::Suppressions => "D17",
         }
     }
@@ -118,7 +130,16 @@ impl Metric {
                 "% of backticked repository paths in current-state documentation that do not exist"
             }
             Self::ToolingRatio => "nonblank tooling lines per product line",
+            Self::FlakeChecks => "attributes of the flake's checks for the configured system",
             Self::ProcessCommits => "% of the window's commits that touch no product path",
+            Self::CiMinutes => {
+                "median wall minutes of the configured workflow's last 100 green pull request \
+                 runs finished by the commit time"
+            }
+            Self::Orphans => {
+                "unused crates, confident dead Python, and just recipes and scripts nothing \
+                 references"
+            }
             Self::Suppressions => {
                 "#[allow(, # noqa and type: ignore per 10,000 nonblank code lines"
             }
@@ -140,7 +161,10 @@ impl Metric {
             Self::AgentFileWords => "per-session reading cost",
             Self::StaleDocPaths => "documentation rot",
             Self::ToolingRatio => "tooling outgrowing the product",
+            Self::FlakeChecks => "gates piling up faster than they retire",
             Self::ProcessCommits => "effort spent on process",
+            Self::CiMinutes => "a slower wait for every change",
+            Self::Orphans => "code and tooling nobody calls",
             Self::Suppressions => "findings silenced, not fixed",
         }
     }
@@ -159,7 +183,10 @@ impl Metric {
             Self::AgentFileWords => (1_000.0, 5_000.0, 2),
             Self::StaleDocPaths => (1.0, 10.0, 3),
             Self::ToolingRatio => (0.25, 1.25, 5),
+            Self::FlakeChecks => (60.0, 250.0, 3),
             Self::ProcessCommits => (15.0, 50.0, 4),
+            Self::CiMinutes => (10.0, 45.0, 3),
+            Self::Orphans => (0.0, 20.0, 1),
             Self::Suppressions => (3.0, 15.0, 1),
         };
         Band { green, red, weight }
