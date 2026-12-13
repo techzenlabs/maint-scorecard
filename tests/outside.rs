@@ -129,6 +129,30 @@ fn a_flake_that_does_not_evaluate_and_a_missing_nix_are_no_reading() {
 }
 
 #[test]
+fn a_failed_evaluation_is_no_reading_whatever_it_printed() {
+    let mut repo = Repo::new();
+    repo.commit(&[("flake.nix", "{ outputs = _: { }; }\n")]);
+    let bin = Bin::new();
+    bin.fake(
+        "nix",
+        "echo 7\necho 'error: evaluation aborted' >&2\nexit 1",
+    );
+    let run = ok_run(repo.path(), &bin.alone());
+    let row = metric(&run, "flake_checks");
+    assert!(
+        row["value"].is_null() && row["numerator"].is_null(),
+        "{row}"
+    );
+    assert!(run["score"].is_null(), "{run}");
+    assert!(
+        row["reason"]
+            .as_str()
+            .is_some_and(|r| r.contains("exited 1") && r.contains("evaluation aborted")),
+        "{row}"
+    );
+}
+
+#[test]
 fn the_flake_reference_encodes_the_path_and_the_count_is_digits_only() {
     let url = flake_url(Path::new("/tmp/a b#c"), "abc", "aarch64-darwin");
     assert_eq!(

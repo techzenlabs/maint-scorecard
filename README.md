@@ -91,10 +91,10 @@ lizard read the tree.
 Three metrics read the outside world, and each is optional. `flake_checks` is measured when the
 commit holds `flake.nix`, `ci_minutes` when `[ci] workflow` names a workflow, and `orphans`
 always; an override's `enabled` decides over either rule. A program that is not installed leaves
-its metric without a reading, as does a flake that does not evaluate to a count. A program that
-runs and fails refuses the run: `gh` answering 404 for an account that cannot read the
-repository is no measurement, not a quiet one. The package carries cargo-machete, vulture, just
-and, last on `PATH`, gh; `flake_checks` uses the `nix` already on `PATH`.
+its metric without a reading, as does a flake evaluation that exits nonzero or prints no count.
+A program that runs and fails refuses the run: `gh` answering 404 for an account that cannot
+read the repository is no measurement, not a quiet one. The package carries cargo-machete,
+vulture, just and, last on `PATH`, gh; `flake_checks` uses the `nix` already on `PATH`.
 
 - `flake_checks` evaluates `git+file://REPO?rev=SHA#checks.SYSTEM`, so it counts the measured
   commit's checks, not the working tree's.

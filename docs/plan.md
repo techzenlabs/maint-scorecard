@@ -66,9 +66,10 @@ repository, with that repository's paths in a configuration file instead of in t
   does not run and its part is 0.
 - **Absent is no reading; failed is a refusal; `nix eval` is the exception.** A program that will
   not start because it is not installed leaves the metric missing. One that runs and fails
-  refuses the run, with its error. An evaluation that prints no count is missing, not refused, as
-  the original read it: an old commit whose flake no longer evaluates is a fact about that
-  commit.
+  refuses the run, with its error. An evaluation that exits nonzero or prints no count is
+  missing, not refused, as the original read it: an old commit whose flake no longer evaluates
+  is a fact about that commit. The original read a count from a failed evaluation when its
+  output held one; here only an exit of 0 vouches for a count.
 - **`ci_minutes`' numerator is the run count.** The original stored the median itself as the
   numerator, as it did for every count; a numerator here is an integer, and how many runs the
   median stands on is the number worth keeping beside it. The value matches.

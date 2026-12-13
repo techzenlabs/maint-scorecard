@@ -3,8 +3,8 @@
 //!
 //! Each is optional. A program that is not installed leaves its metric without a reading; a
 //! program that runs and fails refuses, because a failed tool is never a zero. The one exception
-//! is `nix eval`: an evaluation that prints no count is no reading, since a flake that does not
-//! evaluate at an old commit is a fact about that commit, not about the measurement.
+//! is `nix eval`: an evaluation that exits nonzero or prints no count is no reading, since a flake
+//! that does not evaluate at an old commit is a fact about that commit, not about the measurement.
 
 use std::borrow::Cow;
 use std::ffi::OsStr;
@@ -74,7 +74,8 @@ fn optional<S: AsRef<OsStr>>(
 /// # Errors
 ///
 /// Refuses when the repository's path cannot be resolved and when `nix` runs past its deadline
-/// or output cap. `nix` not installed, or an evaluation that prints no count, is no reading.
+/// or output cap. `nix` not installed, or an evaluation that exits nonzero or prints no count, is
+/// no reading.
 pub fn flake_checks(inputs: &Inputs<'_>) -> Result<Reading, Refusal> {
     let Some(repo) = inputs.disk.repo() else {
         return Ok(missing("no repository is behind the tree"));
@@ -92,6 +93,16 @@ pub fn flake_checks(inputs: &Inputs<'_>) -> Result<Reading, Refusal> {
         Err(error) if process::is_absent(&error) => return Ok(missing(not_installed("nix"))),
         Err(error) => return Err(error),
     };
+    // A failed evaluation is no reading whatever it printed: only an exit of 0 vouches for a count.
+    if done.code != Some(0) {
+        let code = done
+            .code
+            .map_or_else(|| "on a signal".to_owned(), |c| c.to_string());
+        return Ok(missing(format!(
+            "nix eval exited {code}: {}",
+            process::tail(&done.stderr, REASON_CHARS)
+        )));
+    }
     Ok(match flake_count(&String::from_utf8_lossy(&done.stdout)) {
         Some(count) => Reading::count(count),
         None => missing(format!(
