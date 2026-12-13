@@ -344,7 +344,8 @@ fn orphan_parts(inputs: &Inputs<'_>) -> Result<Result<OrphanParts, String>, Refu
     let cargo = tree.contains("Cargo.toml");
     let mut parts = OrphanParts::default();
     let corpus = corpus(tree, settings);
-    if cargo || !settings.python.is_empty() || justfile.is_some() {
+    let python = held_paths(tree, &settings.python);
+    if cargo || !python.is_empty() || justfile.is_some() {
         let Some(dir) = disk.tree_dir()? else {
             return Ok(Err("no tree on disk for the tools to read".to_owned()));
         };
@@ -354,8 +355,8 @@ fn orphan_parts(inputs: &Inputs<'_>) -> Result<Result<OrphanParts, String>, Refu
             };
             parts.unused_crates = found;
         }
-        if !settings.python.is_empty() {
-            let Some(found) = vulture(dir, settings)? else {
+        if !python.is_empty() {
+            let Some(found) = vulture(dir, &python, &settings.python_exclude)? else {
                 return Ok(Err(not_installed("vulture")));
             };
             parts.vulture80 = found;
@@ -417,9 +418,31 @@ fn unused_crates(dir: &Path) -> Result<Option<u64>, Refusal> {
     Ok(Some(found))
 }
 
-fn vulture(dir: &Path, settings: &Orphans) -> Result<Option<u64>, Refusal> {
-    let excluded = settings.python_exclude.join(",");
-    let mut args: Vec<&str> = settings.python.iter().map(String::as_str).collect();
+/// The configured paths the commit holds, as a file or as a directory with a file under it, in
+/// their configured order and spelling. vulture exits 1 on a path that does not exist, so a
+/// configuration shared across a history hands it only what each commit has.
+fn held_paths<'a>(tree: &Tree, paths: &'a [String]) -> Vec<&'a str> {
+    paths
+        .iter()
+        .map(String::as_str)
+        .filter(|path| {
+            let parts: Vec<&str> = path
+                .split('/')
+                .filter(|part| !part.is_empty() && *part != ".")
+                .collect();
+            if parts.is_empty() {
+                return true;
+            }
+            let key = parts.join("/");
+            let under = format!("{key}/");
+            tree.contains(&key) || tree.files().any(|file| file.starts_with(&under))
+        })
+        .collect()
+}
+
+fn vulture(dir: &Path, paths: &[&str], exclude: &[String]) -> Result<Option<u64>, Refusal> {
+    let excluded = exclude.join(",");
+    let mut args: Vec<&str> = paths.to_vec();
     args.extend(["--min-confidence", VULTURE_CONFIDENCE]);
     if !excluded.is_empty() {
         args.extend(["--exclude", &excluded]);

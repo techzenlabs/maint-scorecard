@@ -105,8 +105,9 @@ and, last on `PATH`, gh; `flake_checks` uses the `nix` already on `PATH`.
   numerator is how many runs the median was taken over.
 - `orphans` sums three parts, recorded as `orphan_parts` in `measure.json`. cargo-machete's
   unused dependencies, when the commit has a root `Cargo.toml`. vulture's findings at 80%
-  confidence over `[orphans] python`, when that names any path. And each recipe of a root
-  `justfile` that no other recipe and no file in `[orphans] references` names, plus each script
+  confidence over the paths in `[orphans] python` that the commit holds, when it holds any. And
+  each recipe of a root `justfile` that no other recipe and no file in `[orphans] references`
+  names, plus each script
   in `[orphans] scripts` whose file name appears nowhere in those files and the justfile once
   its own text is taken out, and that no `import STEM` or `from STEM` names. A name counts only
   with no word character or `-` beside it. cargo-machete must exit 1 exactly when it lists a
@@ -140,7 +141,7 @@ workflow = "ci.yml"   # turns ci_minutes on
 system = "aarch64-darwin"   # default x86_64-linux
 
 [orphans]
-python = ["scripts"]                     # vulture's paths; empty, the default, skips it
+python = ["scripts"]                     # vulture's paths, each read where the commit has it; empty, the default, skips it
 python_exclude = ["scripts/partial.py"]  # vulture's --exclude patterns
 scripts = ["scripts/**/*.{py,js,sh}"]    # the default
 scripts_exclude = ["**/lib/**"]          # the default

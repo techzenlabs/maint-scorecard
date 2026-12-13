@@ -371,17 +371,38 @@ fn a_missing_orphan_tool_is_no_reading() {
 #[test]
 fn vulture_gets_the_configured_excludes_joined() {
     let mut repo = Repo::new();
-    repo.commit(&[(
-        "maint-scorecard.toml",
-        "[orphans]\npython = [\"tools\", \"bin\"]\npython_exclude = [\"tools/a.py\", \"*_rest.py\"]\n",
-    )]);
+    repo.commit(&[
+        ("tools/a.py", "import os\n"),
+        ("bin/b.py", "import os\n"),
+        ("one.py", "import os\n"),
+        (
+            "maint-scorecard.toml",
+            "[orphans]\npython = [\"tools\", \"gone\", \"./bin/\", \"one.py\", \"tool\"]\n\
+             python_exclude = [\"tools/a.py\", \"*_rest.py\"]\n",
+        ),
+    ]);
     let bin = Bin::new();
     bin.fake("vulture", "exit 0");
     ok_run(repo.path(), &bin.alone());
     assert_eq!(
         bin.args("vulture"),
-        "tools\nbin\n--min-confidence\n80\n--exclude\ntools/a.py,*_rest.py\n"
+        "tools\n./bin/\none.py\n--min-confidence\n80\n--exclude\ntools/a.py,*_rest.py\n"
     );
+}
+
+#[test]
+fn a_configured_python_path_the_commit_lacks_is_not_read() {
+    let mut repo = Repo::new();
+    repo.commit(&[
+        ("README.md", "nothing here\n"),
+        ("maint-scorecard.toml", "[orphans]\npython = [\"tools\"]\n"),
+    ]);
+    let bin = Bin::new();
+    bin.fake("vulture", "echo 'tools could not be found' >&2\nexit 1");
+    let run = ok_run(repo.path(), &bin.alone());
+    assert_eq!(metric(&run, "orphans")["value"], 0.0, "{run}");
+    assert_eq!(run["orphan_parts"]["vulture80"], 0, "{run}");
+    assert_eq!(bin.args("vulture"), "");
 }
 
 #[test]

@@ -58,8 +58,12 @@ repository, with that repository's paths in a configuration file instead of in t
 - **An outside metric is on only where it can be read.** `flake_checks` is part of the series
   when the commit holds `flake.nix`, `ci_minutes` when a workflow is configured; a repository
   without either never carries a missing reading for them. `orphans` is always on, and each of
-  its parts runs only when the commit has what it reads: a root `Cargo.toml`, configured
-  vulture paths, a root `justfile`.
+  its parts runs only when the commit has what it reads: a root `Cargo.toml`, a root
+  `justfile`, and for vulture the configured Python paths the commit holds, as a file or as a
+  directory with a file under it. vulture exits 1 on a path that does not exist, so passing it
+  every configured path would refuse every commit from before a configured directory was
+  added, and one configuration is meant to measure a whole history. With none held, vulture
+  does not run and its part is 0.
 - **Absent is no reading; failed is a refusal; `nix eval` is the exception.** A program that will
   not start because it is not installed leaves the metric missing. One that runs and fails
   refuses the run, with its error. An evaluation that prints no count is missing, not refused, as
