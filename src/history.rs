@@ -22,8 +22,8 @@ impl History {
     /// `days` up to and including the commit's own, so an ancestor dated after the commit is
     /// outside it. A window reaching before 1970 reads the whole history.
     ///
-    /// Paths come from `git diff-tree -z`, plumbing whose output no user configuration changes
-    /// and which never quotes a name: a root commit lists every file it added.
+    /// Paths come from `git diff-tree --raw -z`, plumbing whose output no user configuration
+    /// changes and which never quotes a name: a root commit lists every file it added.
     ///
     /// # Errors
     ///
@@ -127,7 +127,7 @@ fn touched(repo: &Path, commits: &[&str]) -> Result<Vec<BTreeSet<String>>, Refus
             "--root",
             "--always",
             "-r",
-            "--name-only",
+            "--raw",
             "--no-renames",
             "-z",
         ],
@@ -137,18 +137,29 @@ fn touched(repo: &Path, commits: &[&str]) -> Result<Vec<BTreeSet<String>>, Refus
     parse_touched(&String::from_utf8_lossy(&done.stdout), commits)
 }
 
-/// `diff-tree --stdin --always -z` prints each commit's id and then its paths, NUL-separated, in
-/// the order the commits were given; a token equal to the next expected id starts that commit.
+/// `diff-tree --stdin --always --raw -z` prints, per commit in the order given, the commit's
+/// id and then, for each path, a status record starting with `:` followed by the path. A path
+/// is therefore only ever the token after a status record, so no file name, not even one equal
+/// to a commit id, can be read as a commit.
 fn parse_touched(out: &str, commits: &[&str]) -> Result<Vec<BTreeSet<String>>, Refusal> {
     let mut sets: Vec<BTreeSet<String>> = Vec::with_capacity(commits.len());
-    for token in out.split('\0').filter(|token| !token.is_empty()) {
-        if commits.get(sets.len()) == Some(&token) {
+    let mut tokens = out.split('\0').filter(|token| !token.is_empty());
+    while let Some(token) = tokens.next() {
+        if token.starts_with(':') {
+            let path = tokens.next().ok_or_else(|| Refusal::GitOutput {
+                what: "diff-tree printed a status record with no path",
+                detail: token.to_owned(),
+            })?;
+            let current = sets.last_mut().ok_or_else(|| Refusal::GitOutput {
+                what: "diff-tree printed a path before any commit",
+                detail: path.to_owned(),
+            })?;
+            current.insert(path.to_owned());
+        } else if commits.get(sets.len()) == Some(&token) {
             sets.push(BTreeSet::new());
-        } else if let Some(current) = sets.last_mut() {
-            current.insert(token.to_owned());
         } else {
             return Err(Refusal::GitOutput {
-                what: "diff-tree printed a path before any commit",
+                what: "diff-tree printed a commit out of the order it was given",
                 detail: token.to_owned(),
             });
         }

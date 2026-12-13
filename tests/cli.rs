@@ -353,3 +353,16 @@ fn a_configuration_that_is_not_utf8_is_refused() {
         "{stderr}"
     );
 }
+
+#[test]
+fn a_file_named_like_a_commit_is_a_path_not_a_commit() {
+    // The parent is product work; the child only adds a file named after the parent's sha. A
+    // reader that took that name for the parent's header would give the child no paths and the
+    // parent an extra one, reading 0 of 1 instead of 1 of 2.
+    let mut repo = Repo::new();
+    let parent = repo.commit(&[("src/lib.rs", "fn a() {}\n")]);
+    repo.commit(&[(parent.as_str(), "named after its parent commit\n")]);
+    let (output, file, _keep) = measure(repo.path(), &[]);
+    let run = ok_run(&output, &file);
+    assert_eq!(counts(&run, "process_commits"), (1.into(), 2.into()));
+}
