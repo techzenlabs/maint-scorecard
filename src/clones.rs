@@ -116,8 +116,17 @@ fn read_with(
         .filter(|p| language(p).is_some())
         .collect();
     let whole = files.iter().map(|p| count(tree.lines(p).count())).sum();
+    // Every exclusion the tree holds counts toward the bounds, since its lines count as copied,
+    // even one `paths.exclude` keeps out of the whole.
+    let hidden = settings
+        .exclusions
+        .keys()
+        .map(String::as_str)
+        .filter(|p| tree.contains(p) && !files.contains(p));
     let sources: Vec<Source<'_>> = files
         .iter()
+        .copied()
+        .chain(hidden)
         .map(|p| Source {
             path: p,
             text: tree.text(p),
@@ -470,6 +479,40 @@ mod tests {
                 "{past:?}: {got:?}"
             );
         }
+    }
+
+    #[test]
+    fn an_exclusion_the_whole_leaves_out_still_counts_toward_the_bounds() {
+        let tree = Tree::from_texts(
+            "0",
+            0,
+            &[("src/a.rs", "fn a() {}\n"), ("vendor/big.py", "x = 1\n")],
+        );
+        let config = Config::parse(
+            "[token_clones]\nscope = [\"**/*.rs\", \"**/*.py\"]\n\
+             [token_clones.exclusions]\n\"vendor/big.py\" = \"vendored\"\n",
+            "test",
+        )
+        .unwrap_or_else(|e| unreachable!("{e}"));
+        let read = |bounds: Bounds| {
+            let parser = crate::tokens::rust::parser();
+            read_with(&tree, &config, parser, bounds).map(|(reading, _)| reading)
+        };
+        let fits = Bounds {
+            files: 2,
+            ..Bounds::default()
+        };
+        assert!(
+            matches!(read(fits), Ok(Reading::Value { .. })),
+            "{:?}",
+            read(fits)
+        );
+        let past = Bounds { files: 1, ..fits };
+        let got = read(past);
+        assert!(
+            matches!(&got, Ok(Reading::Missing { reason }) if reason.contains("incomplete")),
+            "{got:?}"
+        );
     }
 
     fn run(source: usize, words: Vec<u32>) -> Stream {

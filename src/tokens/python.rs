@@ -199,8 +199,12 @@ impl<'a> Lexer<'a> {
                 self.pos += 1;
                 self.newline();
             }
-            b'0'..=b'9' => self.number(),
-            b'.' if self.peek(1).is_some_and(|b| b.is_ascii_digit()) => self.number(),
+            // A carriage return that ends the file ends its line, as in CPython. One inside a
+            // line is left to `operator`, which refuses it: the original's line reader splits
+            // at `\n` only, so it read such a return as part of the next token.
+            b'\r' if self.peek(1).is_none() => self.newline(),
+            b'0'..=b'9' => self.number()?,
+            b'.' if self.peek(1).is_some_and(|b| b.is_ascii_digit()) => self.number()?,
             b'"' | b'\'' => self.string(self.pos)?,
             _ if starts_name(&self.src[self.pos..]) => self.name()?,
             _ => self.operator()?,
@@ -276,23 +280,77 @@ impl<'a> Lexer<'a> {
         self.line += 1;
     }
 
-    fn number(&mut self) {
+    /// A number, ending where `CPython` 3.14's tokenizer ends it: a word right after the digits
+    /// is a token of its own (`1abc` is `1` and `abc`), an `e` with no digits after it is not
+    /// part of the number (`1e` is `1` and `e`), and an underscore must stand between two digits.
+    fn number(&mut self) -> Result<(), Unreadable> {
         let start = self.pos;
-        let bytes = self.src.as_bytes();
-        let mut at = start;
-        while let Some(&b) = bytes.get(at) {
-            let exponent_sign = matches!(b, b'+' | b'-')
-                && at > start
-                && matches!(bytes[at - 1], b'e' | b'E')
-                && !is_hex(&bytes[start..at]);
-            if b.is_ascii_alphanumeric() || b == b'_' || b == b'.' || exponent_sign {
-                at += 1;
+        if self.peek(0) == Some(b'0')
+            && let Some(radix) = self.peek(1).and_then(radix_of)
+        {
+            self.pos += 2;
+            return self.radix_digits(start, radix);
+        }
+        self.digits(u8::is_ascii_digit, "invalid decimal literal")?;
+        if self.peek(0) == Some(b'.') {
+            self.pos += 1;
+            if self.peek(0).is_some_and(|b| b.is_ascii_digit()) {
+                self.digits(u8::is_ascii_digit, "invalid decimal literal")?;
+            }
+        }
+        if matches!(self.peek(0), Some(b'e' | b'E')) {
+            let signed = matches!(self.peek(1), Some(b'+' | b'-'));
+            let first = self.peek(if signed { 2 } else { 1 });
+            if first.is_some_and(|b| b.is_ascii_digit()) {
+                self.pos += if signed { 2 } else { 1 };
+                self.digits(u8::is_ascii_digit, "invalid decimal literal")?;
+            } else if signed {
+                return self.fail("invalid decimal literal");
+            }
+        }
+        if matches!(self.peek(0), Some(b'j' | b'J')) {
+            self.pos += 1;
+        }
+        self.push(Kind::Number, start, self.line);
+        Ok(())
+    }
+
+    /// The digits after a `0x`, `0o` or `0b` prefix. A literal with no digit is refused, and
+    /// so is a decimal digit the radix does not have (`0b102`), as `CPython` refuses them.
+    fn radix_digits(&mut self, start: usize, radix: Radix) -> Result<(), Unreadable> {
+        if self.peek(0) == Some(b'_') {
+            self.pos += 1;
+        }
+        if !self.peek(0).is_some_and(|b| radix.has(b)) {
+            return self.fail(radix.invalid());
+        }
+        self.digits(|b| radix.has(*b), radix.invalid())?;
+        if self.peek(0).is_some_and(|b| b.is_ascii_digit()) {
+            return self.fail(radix.invalid_digit());
+        }
+        self.push(Kind::Number, start, self.line);
+        Ok(())
+    }
+
+    /// A run of digits `is_digit` accepts, single underscores allowed only between two of them.
+    fn digits(
+        &mut self,
+        is_digit: impl Fn(&u8) -> bool,
+        invalid: &'static str,
+    ) -> Result<(), Unreadable> {
+        while let Some(b) = self.peek(0) {
+            if is_digit(&b) {
+                self.pos += 1;
+            } else if b == b'_' {
+                if !self.peek(1).is_some_and(|next| is_digit(&next)) {
+                    return self.fail(invalid);
+                }
+                self.pos += 1;
             } else {
                 break;
             }
         }
-        self.pos = at;
-        self.push(Kind::Number, start, self.line);
+        Ok(())
     }
 
     /// A name, or the prefix of a string that follows it with no space between.
@@ -590,8 +648,47 @@ fn continues_name(c: char) -> bool {
     c == '_' || c.is_alphanumeric() || !c.is_ascii() && !c.is_whitespace()
 }
 
-fn is_hex(number: &[u8]) -> bool {
-    number.len() > 1 && number[0] == b'0' && matches!(number[1], b'x' | b'X')
+/// The base a `0x`, `0o` or `0b` prefix names.
+#[derive(Clone, Copy)]
+enum Radix {
+    Hex,
+    Octal,
+    Binary,
+}
+
+impl Radix {
+    fn has(self, b: u8) -> bool {
+        match self {
+            Self::Hex => b.is_ascii_hexdigit(),
+            Self::Octal => matches!(b, b'0'..=b'7'),
+            Self::Binary => matches!(b, b'0' | b'1'),
+        }
+    }
+
+    fn invalid(self) -> &'static str {
+        match self {
+            Self::Hex => "invalid hexadecimal literal",
+            Self::Octal => "invalid octal literal",
+            Self::Binary => "invalid binary literal",
+        }
+    }
+
+    fn invalid_digit(self) -> &'static str {
+        match self {
+            Self::Hex => "invalid hexadecimal literal",
+            Self::Octal => "invalid digit in octal literal",
+            Self::Binary => "invalid digit in binary literal",
+        }
+    }
+}
+
+fn radix_of(b: u8) -> Option<Radix> {
+    match b {
+        b'x' | b'X' => Some(Radix::Hex),
+        b'o' | b'O' => Some(Radix::Octal),
+        b'b' | b'B' => Some(Radix::Binary),
+        _ => None,
+    }
 }
 
 /// Whether `word` is a string prefix: `r`, `b`, `u`, `f` and `t`, alone or as the pairs Python

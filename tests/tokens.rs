@@ -194,3 +194,71 @@ struct NotATest;
         Some("string_literal\0\"current_thread\"")
     );
 }
+
+/// The `NUMBER`, `NAME` and `OP` tokens of `x=<case>`, as `tokenize` gave them.
+fn after_assignment(case: &str) -> Vec<String> {
+    let text = format!("x={case}\n");
+    let mut shown = python(&text);
+    shown.drain(..2);
+    shown.retain(|t| !t.starts_with("NEWLINE") && !t.starts_with("ENDMARKER"));
+    shown
+}
+
+#[test]
+fn a_number_ends_where_cpython_ends_it() {
+    // Each expectation is what CPython 3.14.10's tokenize printed for `x=<case>\n`.
+    for (case, expected) in [
+        ("1abc", vec!["NUMBER \"1\" 1", "NAME \"abc\" 1"]),
+        ("1_0", vec!["NUMBER \"1_0\" 1"]),
+        ("0x_1f", vec!["NUMBER \"0x_1f\" 1"]),
+        ("1e", vec!["NUMBER \"1\" 1", "NAME \"e\" 1"]),
+        ("1e+5x", vec!["NUMBER \"1e+5\" 1", "NAME \"x\" 1"]),
+        ("1.e5", vec!["NUMBER \"1.e5\" 1"]),
+        ("1.2.3", vec!["NUMBER \"1.2\" 1", "NUMBER \".3\" 1"]),
+        ("1._5", vec!["NUMBER \"1.\" 1", "NAME \"_5\" 1"]),
+        ("1jx", vec!["NUMBER \"1j\" 1", "NAME \"x\" 1"]),
+        (
+            "1.__class__",
+            vec!["NUMBER \"1.\" 1", "NAME \"__class__\" 1"],
+        ),
+        ("1_000.5_5e1_0j", vec!["NUMBER \"1_000.5_5e1_0j\" 1"]),
+        ("0b_1", vec!["NUMBER \"0b_1\" 1"]),
+        ("0xfor", vec!["NUMBER \"0xf\" 1", "NAME \"or\" 1"]),
+        ("1else", vec!["NUMBER \"1\" 1", "NAME \"else\" 1"]),
+        ("1.5abc", vec!["NUMBER \"1.5\" 1", "NAME \"abc\" 1"]),
+        ("0x1g", vec!["NUMBER \"0x1\" 1", "NAME \"g\" 1"]),
+        ("1e5e", vec!["NUMBER \"1e5\" 1", "NAME \"e\" 1"]),
+        ("1.j", vec!["NUMBER \"1.j\" 1"]),
+        ("0b1z", vec!["NUMBER \"0b1\" 1", "NAME \"z\" 1"]),
+        ("1é", vec!["NUMBER \"1\" 1", "NAME \"é\" 1"]),
+        ("00", vec!["NUMBER \"00\" 1"]),
+    ] {
+        assert_eq!(after_assignment(case), expected, "x={case}");
+    }
+}
+
+#[test]
+fn a_number_cpython_refuses_is_refused() {
+    // Each of these made CPython 3.14.10's tokenize raise TokenError.
+    for case in [
+        "1_", "1__0", "0xg", "0x", "1e+", "0b102", "0o78", "1.5_", "1e5_", "1_a", "1_é",
+    ] {
+        let text = format!("x={case}\n");
+        assert!(
+            python::tokens(&text).is_err(),
+            "x={case} tokenized as {:?}",
+            python::tokens(&text).map(|t| t.len())
+        );
+    }
+}
+
+#[test]
+fn a_carriage_return_that_ends_the_file_ends_its_line() {
+    // CPython 3.14.10 read `x=1\r` as NAME, OP, NUMBER and NEWLINE on line 1, as it reads `x=1\n`.
+    let ending_in_return = python("x=1\r");
+    assert_eq!(ending_in_return, python("x=1\n"));
+    assert_eq!(
+        ending_in_return.last().map(String::as_str),
+        Some("NEWLINE \"\" 1")
+    );
+}
