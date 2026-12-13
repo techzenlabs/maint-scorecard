@@ -115,6 +115,26 @@ fn deserializing_directly_runs_the_same_checks() {
 }
 
 #[test]
+fn deserializing_directly_checks_the_token_clone_settings() {
+    for (text, said) in [
+        (
+            "[token_clones]\ntokens = 39\n",
+            "token_clones.tokens must be in 40..=500, not 39",
+        ),
+        (
+            "[token_clones.exclusions]\n\"src/a.rs\" = \" \"\n",
+            "src/a.rs needs a reason",
+        ),
+    ] {
+        let got = toml::from_str::<Config>(text).map(|_| ());
+        assert!(
+            got.as_ref().is_err_and(|e| e.to_string().contains(said)),
+            "{text}: {got:?}"
+        );
+    }
+}
+
+#[test]
 fn an_invalid_glob_is_refused() {
     assert!(refusal("[paths]\nproduct = [\"src/[\"]\n").contains("maint-scorecard.toml"));
 }
