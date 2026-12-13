@@ -89,7 +89,7 @@ fn select<'a>(
     set: &'a PathSet,
 ) -> impl Iterator<Item = &'a str> {
     tree.files()
-        .filter(move |p| set.is_match(p) && !config.paths.exclude.is_match(p))
+        .filter(move |p| set.is_match(p) && !config.paths().exclude.is_match(p))
 }
 
 /// The facts the readings share and the report draws: per sized file, its nonblank lines and
@@ -103,7 +103,7 @@ pub struct Facts {
 impl Facts {
     #[must_use]
     pub fn gather(tree: &Tree, config: &Config, history: &History) -> Self {
-        let sizes = select(tree, config, &config.paths.sized)
+        let sizes = select(tree, config, &config.paths().sized)
             .map(|p| (p.to_owned(), tree.nonblank(p)))
             .collect();
         let mut touches: HashMap<String, u64> = HashMap::new();
@@ -125,22 +125,23 @@ pub fn read(
 ) -> Reading {
     match metric {
         Metric::WindowClones => window_clones(tree, config),
-        Metric::LargeFiles => large_files(facts, config.thresholds.large_file_lines),
+        Metric::LargeFiles => large_files(facts, config.thresholds().large_file_lines),
         Metric::IssueCitations => issue_citations(tree, config),
         Metric::ConfigComments => config_comments(tree, config),
         Metric::DocWords => Reading::count(words(tree, docs(tree, config))),
-        Metric::AgentFileWords => {
-            Reading::count(words(tree, select(tree, config, &config.paths.agent_files)))
-        }
+        Metric::AgentFileWords => Reading::count(words(
+            tree,
+            select(tree, config, &config.paths().agent_files),
+        )),
         Metric::StaleDocPaths => stale_doc_paths(tree, config),
         Metric::ToolingRatio => tooling_ratio(tree, config),
-        Metric::ProcessCommits => process_commits(history, &config.paths.product),
+        Metric::ProcessCommits => process_commits(history, config),
         Metric::Suppressions => suppressions(tree, config),
     }
 }
 
 fn docs<'a>(tree: &'a Tree, config: &'a Config) -> impl Iterator<Item = &'a str> {
-    select(tree, config, &config.paths.docs).filter(|p| !config.paths.docs_exclude.is_match(p))
+    select(tree, config, &config.paths().docs).filter(|p| !config.paths().docs_exclude.is_match(p))
 }
 
 #[must_use]
@@ -151,9 +152,9 @@ pub fn words<'a>(tree: &Tree, paths: impl Iterator<Item = &'a str>) -> u64 {
 }
 
 fn window_clones(tree: &Tree, config: &Config) -> Reading {
-    let width = config.thresholds.window_lines.max(1);
+    let width = config.thresholds().window_lines;
     let (mut repeated, mut total) = (0, 0);
-    for family in &config.window_families {
+    for family in config.window_families() {
         let (r, t) = family_windows(tree, config, family, width);
         repeated += r;
         total += t;
@@ -161,30 +162,55 @@ fn window_clones(tree: &Tree, config: &Config) -> Reading {
     Reading::share(repeated, total, 100.0)
 }
 
+/// FNV-1a over `bytes`, continuing from `hash`: a stable, dependency-free key for bucketing.
+fn fnv(hash: u64, bytes: &[u8]) -> u64 {
+    bytes.iter().fold(hash, |h, &b| {
+        (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)
+    })
+}
+
+const FNV_START: u64 = 0xcbf2_9ce4_8422_2325;
+
 /// One family's lines inside a repeated window, and its normalized lines.
+///
+/// Each window is bucketed by a hash of its lines' hashes, so memory grows with the number of
+/// windows, not with their width; within a bucket, windows are compared line by line, so a
+/// collision never counts two different windows as one.
 fn family_windows(tree: &Tree, config: &Config, family: &WindowFamily, width: usize) -> (u64, u64) {
-    let mut seen: HashMap<String, Vec<(usize, usize)>> = HashMap::new();
-    let mut total = 0;
-    let files: Vec<&str> = select(tree, config, &family.files).collect();
-    for (index, path) in files.iter().enumerate() {
-        let lines: Vec<String> = tree
-            .lines(path)
-            .map(|line| line.split_whitespace().collect::<Vec<_>>().join(" "))
-            .filter(|line| !line.is_empty() && !line.starts_with(&family.comment))
+    let files: Vec<Vec<String>> = select(tree, config, &family.files)
+        .map(|path| {
+            tree.lines(path)
+                .map(|line| line.split_whitespace().collect::<Vec<_>>().join(" "))
+                .filter(|line| !line.is_empty() && !line.starts_with(&family.comment))
+                .collect()
+        })
+        .collect();
+    let mut buckets: HashMap<u64, Vec<(usize, usize)>> = HashMap::new();
+    for (index, lines) in files.iter().enumerate() {
+        let hashes: Vec<u64> = lines
+            .iter()
+            .map(|line| fnv(FNV_START, line.as_bytes()))
             .collect();
-        total += len(lines.len());
-        for (start, window) in lines.windows(width).enumerate() {
-            seen.entry(window.join("\n"))
-                .or_default()
-                .push((index, start));
+        for (start, window) in hashes.windows(width).enumerate() {
+            let key = window
+                .iter()
+                .fold(FNV_START, |h, line| fnv(h, &line.to_le_bytes()));
+            buckets.entry(key).or_default().push((index, start));
         }
     }
+    let window = |(index, start): (usize, usize)| &files[index][start..start + width];
     let mut covered = BTreeSet::new();
-    for places in seen.values().filter(|places| places.len() > 1) {
-        for &(index, start) in places {
-            covered.extend((start..start + width).map(|line| (index, line)));
+    for places in buckets.values().filter(|places| places.len() > 1) {
+        for &place in places {
+            if places
+                .iter()
+                .any(|&other| other != place && window(other) == window(place))
+            {
+                covered.extend((place.1..place.1 + width).map(|line| (place.0, line)));
+            }
         }
     }
+    let total = files.iter().map(|lines| len(lines.len())).sum();
     (len(covered.len()), total)
 }
 
@@ -213,7 +239,7 @@ fn comment_marks(path: &str) -> &'static [&'static str] {
 
 fn issue_citations(tree: &Tree, config: &Config) -> Reading {
     let (mut cited, mut comments) = (0, 0);
-    for path in select(tree, config, &config.paths.code) {
+    for path in select(tree, config, &config.paths().code) {
         let marks = comment_marks(path);
         for line in tree.lines(path).map(str::trim) {
             if marks.iter().any(|mark| line.starts_with(mark)) {
@@ -250,7 +276,7 @@ pub fn cites_issue(line: &str) -> bool {
 
 fn config_comments(tree: &Tree, config: &Config) -> Reading {
     let (mut comments, mut other) = (0, 0);
-    for path in select(tree, config, &config.paths.build_config) {
+    for path in select(tree, config, &config.paths().build_config) {
         for line in tree.lines(path).map(str::trim).filter(|l| !l.is_empty()) {
             if line.starts_with('#') {
                 comments += 1;
@@ -272,7 +298,7 @@ fn stale_doc_paths(tree: &Tree, config: &Config) -> Reading {
         known.insert(path);
         known.extend(path.match_indices('/').map(|(at, _)| &path[..at]));
     }
-    let roots: Vec<String> = if config.paths.path_roots.is_empty() {
+    let roots: Vec<String> = if config.paths().path_roots.is_empty() {
         let tops: BTreeSet<&str> = tree
             .files()
             .filter_map(|p| p.split_once('/').map(|(top, _)| top))
@@ -280,7 +306,7 @@ fn stale_doc_paths(tree: &Tree, config: &Config) -> Reading {
         tops.into_iter().map(str::to_owned).collect()
     } else {
         config
-            .paths
+            .paths()
             .path_roots
             .iter()
             .map(|root| root.trim_end_matches('/').to_owned())
@@ -306,20 +332,18 @@ fn stale_doc_paths(tree: &Tree, config: &Config) -> Reading {
     Reading::share(missing, found, 100.0)
 }
 
-/// Nonblank product lines: a Rust file under `src/` up to its first `#[cfg(test)]` line, and
-/// every product file the `product_lines` set names.
+/// Nonblank product lines: a product file `product_rust` names up to its first `#[cfg(test)]`
+/// line, and every product file `product_lines` names.
 #[must_use]
 pub fn product_lines(tree: &Tree, config: &Config) -> u64 {
     let mut total = 0;
-    for path in select(tree, config, &config.paths.product) {
-        let rust_source =
-            has_extension(path, "rs") && (path.starts_with("src/") || path.contains("/src/"));
-        if rust_source {
+    for path in select(tree, config, &config.paths().product) {
+        if config.paths().product_rust.is_match(path) {
             let body = tree
                 .lines(path)
                 .take_while(|line| line.trim() != "#[cfg(test)]");
             total += nonblank(body);
-        } else if config.paths.product_lines.is_match(path) {
+        } else if config.paths().product_lines.is_match(path) {
             total += tree.nonblank(path);
         }
     }
@@ -327,7 +351,7 @@ pub fn product_lines(tree: &Tree, config: &Config) -> u64 {
 }
 
 fn tooling_ratio(tree: &Tree, config: &Config) -> Reading {
-    let tooling = select(tree, config, &config.paths.tooling)
+    let tooling = select(tree, config, &config.paths().tooling)
         .map(|p| tree.nonblank(p))
         .sum();
     Reading::ratio(
@@ -337,7 +361,10 @@ fn tooling_ratio(tree: &Tree, config: &Config) -> Reading {
     )
 }
 
-fn process_commits(history: &History, product: &PathSet) -> Reading {
+/// A commit is product work when it touches a product path that is not excluded.
+fn process_commits(history: &History, config: &Config) -> Reading {
+    let paths = config.paths();
+    let product = |p: &String| paths.product.is_match(p) && !paths.exclude.is_match(p);
     let touched: Vec<_> = history
         .commits
         .iter()
@@ -345,7 +372,7 @@ fn process_commits(history: &History, product: &PathSet) -> Reading {
         .collect();
     let process = touched
         .iter()
-        .filter(|paths| !paths.iter().any(|p| product.is_match(p)))
+        .filter(|touched| !touched.iter().any(product))
         .count();
     Reading::share(len(process), len(touched.len()), 100.0)
 }
@@ -357,7 +384,7 @@ fn suppressions(tree: &Tree, config: &Config) -> Reading {
         };
     };
     let (mut found, mut lines) = (0, 0);
-    for path in select(tree, config, &config.paths.code) {
+    for path in select(tree, config, &config.paths().code) {
         found += len(pattern.find_iter(tree.text(path)).count());
         lines += tree.nonblank(path);
     }

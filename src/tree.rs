@@ -31,16 +31,17 @@ impl Tree {
     /// Refuses a `rev` that names no commit, a tree whose regular files hold more than
     /// `max_bytes`, and any git call that fails or prints what it should not.
     pub fn read(repo: &Path, rev: &str, max_bytes: u64) -> Result<Self, Refusal> {
-        let sha = git::text(
+        let sha = git::resolve(repo, rev)?;
+        let shown = git::text(
             repo,
             &[
-                "rev-parse",
-                "--verify",
-                "--end-of-options",
-                &format!("{rev}^{{commit}}"),
+                "show",
+                "-s",
+                "--no-show-signature",
+                "--format=%cI%n%ct",
+                &sha,
             ],
         )?;
-        let shown = git::text(repo, &["show", "-s", "--format=%cI%n%ct", &sha])?;
         let (committed, unix) = shown.split_once('\n').ok_or_else(|| Refusal::GitOutput {
             what: "show printed no commit time",
             detail: shown.clone(),
@@ -182,7 +183,11 @@ struct Entry {
 }
 
 fn list(repo: &Path, sha: &str) -> Result<Vec<Entry>, Refusal> {
-    let done = git::git(repo, &["ls-tree", "-r", "-l", "-z", sha], git::SMALL)?;
+    let done = git::git(
+        repo,
+        &["ls-tree", "--full-tree", "-r", "-l", "-z", sha],
+        git::SMALL,
+    )?;
     let listing = String::from_utf8_lossy(&done.stdout);
     let mut entries = Vec::new();
     for record in listing.split('\0').filter(|record| !record.is_empty()) {

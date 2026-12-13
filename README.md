@@ -15,28 +15,15 @@ nix run github:techzenlabs/maint-scorecard -- measure --repo . --out target/scor
 
 or, in a flake, take `packages.default` as an input. From a checkout, `just measure ../repo`.
 
-This repository, measured by itself:
+It prints one line per metric (its id, value, score and weight) and a final line with the
+score, the partial score, the weight measured and the commit's short sha.
 
-```
-window_clones                0  score   100  weight 5
-large_files                  0  score   100  weight 6
-issue_citations              0  score   100  weight 5
-config_comments          0.092  score   100  weight 4
-doc_words                 1345  score   100  weight 3
-agent_file_words             0  score   100  weight 2
-stale_doc_paths              0  score   100  weight 3
-tooling_ratio                0  score   100  weight 5
-process_commits              0  score   100  weight 4
-suppressions            31.934  score     0  weight 1
-score 97.4 (partial 97.4 over weight 38/38) at e97c25f213; missing none
-```
-
-Its `suppressions` reading is the tests' and the pattern's own `#[allow(` and `# noqa` text: the
-count is textual, and a file that names the pattern counts against itself.
-
-`--rev` names the commit (default `HEAD`). The numbers come from that commit's tree, never the
-working tree, so the same commit always measures the same. Run it in a full clone: a shallow
-history that cuts the 90-day window is refused, because a cut window would read as a quiet one.
+`--rev` names the commit (default `HEAD`), and `--repo` may be any directory inside the work
+tree. The numbers come from that commit's whole tree, never the working tree, so the same commit
+always measures the same. The history is the commit's ancestors whose committer time falls in
+the 90 days up to its own, so an ancestor dated after it is outside the window. Run it in a full
+clone: a shallow history that cuts the window is refused, because a cut window would read as a
+quiet one. The caller's git configuration does not move any number.
 
 ## Metrics
 
@@ -57,8 +44,10 @@ another repository.
 | `process_commits` | % of the last 90 days' commits that touch no product path | 15 / 50 | 4 | effort spent on process |
 | `suppressions` | `#[allow(`, `# noqa` and `type: ignore` per 10,000 nonblank code lines | 3 / 15 | 1 | findings silenced, not fixed |
 
-A product line is a nonblank line of a Rust file under `src/` before its first `#[cfg(test)]`,
-or of a product HTML, CSS, JS, TS or SQL file.
+A product line is a nonblank line of a product file that `product_rust` names (by default any
+Rust file under a `src/` directory), up to its first `#[cfg(test)]` line, or of a product file
+that `product_lines` names (by default HTML, CSS, JS, TS and SQL). A commit is product work when
+it touches a product path that is not excluded.
 
 A metric with nothing to read, such as a share of comment lines in a repository with no comments,
 reads 0. A ratio whose denominator is empty while its numerator is not, such as tooling with no
@@ -86,7 +75,11 @@ enabled = false       # or drop a metric from the score
 ```
 
 Paths are globs: `*` stays inside one directory and `**` crosses them. An unknown key or an
-override naming no metric is refused, so a typo cannot fall back to a default. Changing a band,
+override naming no metric is refused, so a typo cannot fall back to a default. So are a band
+whose ends are not finite numbers a finite nonzero distance apart, a weight above 1,000,
+`history_days` outside 1 to 3,650, `window_lines` outside 1 to 200, and a configuration file
+that is not UTF-8 or is over 1 MiB. The file in the commit is read before the tree, so its
+`max_tree_bytes` (default 1 GiB) bounds the tree read. Changing a band,
 weight or path set starts a new series; `measure.json` records the configuration it ran under.
 
 ## Develop

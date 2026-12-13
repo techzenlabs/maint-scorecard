@@ -82,8 +82,11 @@ pub struct Paths {
     pub sized: PathSet,
     /// The product: what the tooling ratio divides by and what a process commit does not touch.
     pub product: PathSet,
-    /// Non-Rust product files counted as product lines. A Rust file under `src/` counts up to
-    /// its first `#[cfg(test)]`; other Rust files in the product are tests, benches or examples.
+    /// Product Rust files counted as product lines up to their first `#[cfg(test)]` line, the
+    /// rest being their tests. Other Rust files in the product (tests, benches, examples) are not
+    /// product lines unless `product_lines` names them.
+    pub product_rust: PathSet,
+    /// Other product files counted as product lines, every nonblank line.
     pub product_lines: PathSet,
     /// Tooling: scripts, xtasks and internal tools, the tooling ratio's numerator.
     pub tooling: PathSet,
@@ -117,6 +120,7 @@ impl Default for Paths {
                 "assets/**",
                 "templates/**",
             ]),
+            product_rust: set(&["**/src/**/*.rs"]),
             product_lines: set(&["**/*.html", "**/*.css", "**/*.js", "**/*.ts", "**/*.sql"]),
             tooling: set(&[
                 "scripts/**/*.{py,js,ts,sh,rs}",
@@ -163,15 +167,24 @@ fn default_families() -> Vec<WindowFamily> {
     ]
 }
 
+/// The heaviest weight one metric may carry, which keeps the weighted sum far from overflow.
+pub const MAX_WEIGHT: u32 = 1_000;
+/// The longest history window, in days: ten years.
+pub const MAX_HISTORY_DAYS: u32 = 3_650;
+/// The widest repeated-line window. Each window is hashed rather than stored, but its lines
+/// are compared on a collision, so the width still bounds the work per window.
+pub const MAX_WINDOW_LINES: usize = 200;
+
 /// The thresholds the counts use.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Thresholds {
     /// A file over this many nonblank lines is large.
     pub large_file_lines: u64,
-    /// The history window, in days, that commit counts read.
+    /// The history window, in days, that commit counts read: 1 to [`MAX_HISTORY_DAYS`].
     pub history_days: u32,
-    /// The width, in normalized lines, of a window that counts as copied when it repeats.
+    /// The width, in normalized lines, of a window that counts as copied when it repeats: 1 to
+    /// [`MAX_WINDOW_LINES`].
     pub window_lines: usize,
     /// The bound on the regular files' total size the tree read accepts.
     pub max_tree_bytes: u64,
@@ -199,7 +212,8 @@ pub struct Override {
 }
 
 /// A metric's band and weight once the repository's override is applied. Linear between green
-/// (scores 100) and red (scores 0), clamped.
+/// (scores 100) and red (scores 0), clamped. A band read from a [`Config`] has finite ends, a
+/// finite nonzero width and a weight of at most [`MAX_WEIGHT`].
 #[derive(Clone, Copy, Debug, PartialEq, Serialize)]
 pub struct Band {
     pub green: f64,
@@ -207,17 +221,29 @@ pub struct Band {
     pub weight: u32,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(default, deny_unknown_fields)]
-pub struct Config {
-    pub paths: Paths,
-    pub thresholds: Thresholds,
-    pub window_families: Vec<WindowFamily>,
-    /// Keyed by the metric's id, such as `large_files`.
-    pub metrics: BTreeMap<String, Override>,
+impl Band {
+    fn is_valid(self) -> bool {
+        let width = self.red - self.green;
+        self.green.is_finite()
+            && self.red.is_finite()
+            && width.is_finite()
+            && width.abs() > 0.0
+            && self.weight <= MAX_WEIGHT
+    }
 }
 
-impl Default for Config {
+/// The configuration as written, before it is checked. Only [`Config`]'s `try_from` reads it.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct Written {
+    paths: Paths,
+    thresholds: Thresholds,
+    window_families: Vec<WindowFamily>,
+    /// Keyed by the metric's id, such as `large_files`.
+    metrics: BTreeMap<String, Override>,
+}
+
+impl Default for Written {
     fn default() -> Self {
         Self {
             paths: Paths::default(),
@@ -228,50 +254,106 @@ impl Default for Config {
     }
 }
 
+/// A checked configuration. Every way to build one, deserializing included, goes through the
+/// checks, so a reading never sees an unknown metric, a band with no width or an unbounded
+/// threshold.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(try_from = "Written", into = "Written")]
+pub struct Config {
+    written: Written,
+}
+
+impl TryFrom<Written> for Config {
+    type Error = String;
+
+    fn try_from(written: Written) -> Result<Self, String> {
+        if let Some(id) = written
+            .metrics
+            .keys()
+            .find(|id| Metric::from_id(id).is_none())
+        {
+            let known: Vec<&str> = Metric::ALL.iter().map(|m| m.id()).collect();
+            return Err(format!(
+                "no metric is called {id}; the metrics are {}",
+                known.join(", ")
+            ));
+        }
+        let config = Self { written };
+        for metric in Metric::ALL {
+            let band = config.band(metric);
+            if !band.is_valid() {
+                return Err(format!(
+                    "{}: green and red must be finite numbers a finite nonzero distance apart, \
+                     and the weight at most {MAX_WEIGHT}; not {}, {} and {}",
+                    metric.id(),
+                    band.green,
+                    band.red,
+                    band.weight
+                ));
+            }
+        }
+        let thresholds = &config.written.thresholds;
+        if !(1..=MAX_HISTORY_DAYS).contains(&thresholds.history_days) {
+            return Err(format!(
+                "thresholds.history_days must be 1 to {MAX_HISTORY_DAYS}, not {}",
+                thresholds.history_days
+            ));
+        }
+        if !(1..=MAX_WINDOW_LINES).contains(&thresholds.window_lines) {
+            return Err(format!(
+                "thresholds.window_lines must be 1 to {MAX_WINDOW_LINES}, not {}",
+                thresholds.window_lines
+            ));
+        }
+        Ok(config)
+    }
+}
+
+impl From<Config> for Written {
+    fn from(config: Config) -> Self {
+        config.written
+    }
+}
+
 impl Config {
-    /// Parse `text`, naming `origin` in a refusal, and check every metric override.
+    /// Parse `text`, naming `origin` in a refusal.
     ///
     /// # Errors
     ///
     /// Refuses TOML that does not parse, an unknown key, an invalid glob, an override naming no
-    /// metric, and a band whose green and red are not two different finite numbers.
+    /// metric, a band with no finite nonzero width, a weight above [`MAX_WEIGHT`] and a threshold
+    /// outside its range.
     pub fn parse(text: &str, origin: &str) -> Result<Self, Refusal> {
-        let refuse = |message: String| Refusal::Config {
+        toml::from_str(text).map_err(|error| Refusal::Config {
             origin: origin.to_owned(),
-            message,
-        };
-        let config: Self = toml::from_str(text).map_err(|error| refuse(error.to_string()))?;
-        for id in config.metrics.keys() {
-            if Metric::from_id(id).is_none() {
-                let known: Vec<&str> = Metric::ALL.iter().map(|m| m.id()).collect();
-                return Err(refuse(format!(
-                    "no metric is called {id}; the metrics are {}",
-                    known.join(", ")
-                )));
-            }
-        }
-        for metric in Metric::ALL {
-            let band = config.band(metric);
-            let width = (band.red - band.green).abs();
-            if !band.green.is_finite()
-                || !band.red.is_finite()
-                || width.partial_cmp(&0.0) != Some(std::cmp::Ordering::Greater)
-            {
-                return Err(refuse(format!(
-                    "{}: green and red must be two different finite numbers, not {} and {}",
-                    metric.id(),
-                    band.green,
-                    band.red
-                )));
-            }
-        }
-        Ok(config)
+            message: error.to_string(),
+        })
+    }
+
+    #[must_use]
+    pub fn paths(&self) -> &Paths {
+        &self.written.paths
+    }
+
+    #[must_use]
+    pub fn thresholds(&self) -> &Thresholds {
+        &self.written.thresholds
+    }
+
+    #[must_use]
+    pub fn window_families(&self) -> &[WindowFamily] {
+        &self.written.window_families
     }
 
     #[must_use]
     pub fn band(&self, metric: Metric) -> Band {
         let base = metric.default_band();
-        let over = self.metrics.get(metric.id()).copied().unwrap_or_default();
+        let over = self
+            .written
+            .metrics
+            .get(metric.id())
+            .copied()
+            .unwrap_or_default();
         Band {
             green: over.green.unwrap_or(base.green),
             red: over.red.unwrap_or(base.red),
@@ -281,7 +363,8 @@ impl Config {
 
     #[must_use]
     pub fn enabled(&self, metric: Metric) -> bool {
-        self.metrics
+        self.written
+            .metrics
             .get(metric.id())
             .and_then(|over| over.enabled)
             .unwrap_or(true)

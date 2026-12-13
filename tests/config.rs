@@ -14,27 +14,32 @@ fn refusal(text: &str) -> String {
 fn every_default_pattern_compiles_and_survives_a_round_trip() {
     let defaults = Config::default();
     for set in [
-        &defaults.paths.exclude,
-        &defaults.paths.code,
-        &defaults.paths.product,
-        &defaults.paths.tooling,
+        &defaults.paths().exclude,
+        &defaults.paths().code,
+        &defaults.paths().product,
+        &defaults.paths().tooling,
     ] {
         assert_ne!(set.patterns().len(), 0);
     }
     assert!(
-        defaults.paths.tooling.is_match("scripts/x.py")
-            && defaults.paths.product.is_match("src/a/b.rs")
+        defaults.paths().tooling.is_match("scripts/x.py")
+            && defaults.paths().product.is_match("src/a/b.rs")
     );
     let text = defaults.to_toml().map_err(|e| e.to_string());
     let again = text.and_then(|t| Config::parse(&t, "round trip").map_err(|e| e.to_string()));
-    let again = again.map(|c| (c.paths.code.patterns().to_vec(), c.window_families.len()));
-    assert_eq!(again, Ok((defaults.paths.code.patterns().to_vec(), 4)));
+    let again = again.map(|c| {
+        (
+            c.paths().code.patterns().to_vec(),
+            c.window_families().len(),
+        )
+    });
+    assert_eq!(again, Ok((defaults.paths().code.patterns().to_vec(), 4)));
 }
 
 #[test]
 fn an_empty_file_is_every_default() {
     let config = Config::parse("", "empty").map_err(|e| e.to_string());
-    let families = config.map(|c| (c.window_families.len(), c.band(Metric::LargeFiles)));
+    let families = config.map(|c| (c.window_families().len(), c.band(Metric::LargeFiles)));
     assert_eq!(families, Ok((4, Metric::LargeFiles.default_band())));
 }
 
@@ -69,8 +74,43 @@ fn an_override_for_no_metric_is_refused_and_the_metrics_are_named() {
 fn a_band_with_no_width_is_refused() {
     let got = refusal("[metrics.large_files]\ngreen = 70\n");
     assert!(
-        got.contains("large_files: green and red must be two different finite numbers"),
+        got.contains("large_files: green and red must be finite numbers"),
         "{got}"
+    );
+}
+
+#[test]
+fn a_band_whose_width_overflows_is_refused() {
+    let got = refusal("[metrics.doc_words]\ngreen = -1e308\nred = 1e308\n");
+    assert!(
+        got.contains("doc_words: green and red must be finite numbers"),
+        "{got}"
+    );
+}
+
+#[test]
+fn a_weight_above_the_bound_is_refused() {
+    let got = refusal("[metrics.doc_words]\nweight = 4294967295\n");
+    assert!(got.contains("the weight at most 1000"), "{got}");
+}
+
+#[test]
+fn thresholds_outside_their_range_are_refused() {
+    let got = refusal("[thresholds]\nhistory_days = 22000\n");
+    assert!(got.contains("history_days must be 1 to 3650"), "{got}");
+    let got = refusal("[thresholds]\nwindow_lines = 50000\n");
+    assert!(got.contains("window_lines must be 1 to 200"), "{got}");
+}
+
+#[test]
+fn deserializing_directly_runs_the_same_checks() {
+    let got = toml::from_str::<Config>("[metrics.doc_words]\ngreen = 0\nred = 0\n");
+    let got = got.map_err(|e| e.to_string());
+    assert!(
+        got.as_ref()
+            .is_err_and(|e| e.contains("doc_words: green and red must be finite numbers")),
+        "{:?}",
+        got.map(|_| ())
     );
 }
 

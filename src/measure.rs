@@ -6,6 +6,7 @@ use serde::Serialize;
 
 use crate::config::{Band, Config, FILE_NAME};
 use crate::error::Refusal;
+use crate::git;
 use crate::history::History;
 use crate::metric::Metric;
 use crate::readings::{self, Facts, Reading};
@@ -67,44 +68,55 @@ pub struct Absolute {
 
 pub const FORMAT: u32 = 1;
 
-/// Measure `rev` in `repo`. `config` is a file on disk, if one was named; without one the
-/// commit's own `maint-scorecard.toml` is read, and without that every default. The tree-size
-/// bound comes from the file on disk when there is one, and is the default otherwise, since a
-/// configuration inside the tree cannot bound the read that finds it.
+/// The largest configuration file read, in bytes.
+const MAX_CONFIG_BYTES: u64 = 1024 * 1024;
+
+/// Measure `rev` in `repo`, which may be any directory inside the work tree.
+///
+/// `config` is a file on disk, if one was named; without one the commit's own
+/// `maint-scorecard.toml` is read, and without that every default. The configuration is read
+/// before the tree, so its `max_tree_bytes` bounds the tree read.
 ///
 /// # Errors
 ///
-/// Refuses what [`Tree::read`], [`History::read`] and [`Config::parse`] refuse.
+/// Refuses a path outside a repository, a `rev` that names no commit, a configuration that is
+/// not UTF-8 or not valid, and what [`Tree::read`] and [`History::read`] refuse.
 pub fn measure(repo: &Path, rev: &str, config: Option<&Path>) -> Result<Measurement, Refusal> {
-    let disk = config.map(load).transpose()?;
-    let bound = disk
-        .as_ref()
-        .unwrap_or(&Config::default())
-        .thresholds
-        .max_tree_bytes;
-    let tree = Tree::read(repo, rev, bound)?;
-    let config = match disk {
-        Some(config) => config,
-        None => from_tree(&tree)?,
+    let root = git::root(repo)?;
+    let sha = git::resolve(&root, rev)?;
+    let config = match config {
+        Some(path) => load(path)?,
+        None => committed_config(&root, &sha)?,
     };
-    let history = History::read(repo, &tree, config.thresholds.history_days)?;
+    let tree = Tree::read(&root, &sha, config.thresholds().max_tree_bytes)?;
+    let history = History::read(&root, &tree, config.thresholds().history_days)?;
     measure_tree(&tree, &history, &config)
 }
 
 fn load(path: &Path) -> Result<Config, Refusal> {
     let shown = path.display().to_string();
-    let text = std::fs::read_to_string(path).map_err(|source| Refusal::Io {
+    let bytes = std::fs::read(path).map_err(|source| Refusal::Io {
         path: shown.clone(),
         source,
     })?;
-    Config::parse(&text, &shown)
+    parse(bytes, &shown)
 }
 
-fn from_tree(tree: &Tree) -> Result<Config, Refusal> {
-    if !tree.contains(FILE_NAME) {
-        return Ok(Config::default());
+fn committed_config(root: &Path, sha: &str) -> Result<Config, Refusal> {
+    match git::root_file(root, sha, FILE_NAME, MAX_CONFIG_BYTES)? {
+        Some(bytes) => parse(bytes, &format!("{sha}:{FILE_NAME}")),
+        None => Ok(Config::default()),
     }
-    Config::parse(tree.text(FILE_NAME), &format!("{}:{FILE_NAME}", tree.sha))
+}
+
+/// A configuration file must be UTF-8 as written: the tree's lossy reading would let an invalid
+/// byte in a comment pass.
+fn parse(bytes: Vec<u8>, origin: &str) -> Result<Config, Refusal> {
+    let text = String::from_utf8(bytes).map_err(|error| Refusal::Config {
+        origin: origin.to_owned(),
+        message: format!("is not UTF-8: {error}"),
+    })?;
+    Config::parse(&text, origin)
 }
 
 /// Measure an already-read tree and history under `config`.
@@ -127,8 +139,12 @@ pub fn measure_tree(
         ));
     }
     let measured: Vec<&Row> = rows.iter().filter(|row| row.score.is_some()).collect();
-    let weight_measured = measured.iter().map(|row| row.weight).sum();
-    let weight_enabled = rows.iter().map(|row| row.weight).sum();
+    let weight_measured = measured
+        .iter()
+        .fold(0_u32, |sum, row| sum.saturating_add(row.weight));
+    let weight_enabled = rows
+        .iter()
+        .fold(0_u32, |sum, row| sum.saturating_add(row.weight));
     let weighted: f64 = measured
         .iter()
         .filter_map(|row| row.score.map(|s| s * f64::from(row.weight)))
@@ -214,7 +230,7 @@ fn round(value: f64, places: i32) -> f64 {
 }
 
 fn absolute(tree: &Tree, config: &Config) -> Absolute {
-    let paths = &config.paths;
+    let paths = config.paths();
     let non_product_code_lines = tree
         .files()
         .filter(|p| {

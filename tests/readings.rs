@@ -13,6 +13,10 @@ fn reading(metric: Metric, files: &[(&str, &str)], history: &History, config: &C
     read(metric, &tree, config, history, &facts)
 }
 
+fn parsed(text: &str) -> Config {
+    Config::parse(text, "test").unwrap_or_else(|e| unreachable!("{e}"))
+}
+
 fn value(part: u64, whole: Option<u64>, value: f64) -> Reading {
     Reading::Value {
         value,
@@ -74,8 +78,7 @@ fn a_repeated_window_counts_every_line_it_covers_once() {
         .map(|n| format!("select {n};\n"))
         .collect::<Vec<_>>()
         .concat();
-    let mut config = Config::default();
-    config.thresholds.window_lines = 10;
+    let config = parsed("[thresholds]\nwindow_lines = 10\n");
     let other = format!("{block}select   42;\n-- a comment line is skipped\n");
     let files = [("sql/a.sql", block.as_str()), ("sql/b.sql", other.as_str())];
     let got = reading(Metric::WindowClones, &files, &History::default(), &config);
@@ -84,8 +87,7 @@ fn a_repeated_window_counts_every_line_it_covers_once() {
 
 #[test]
 fn large_files_share_counts_only_files_over_the_threshold() {
-    let mut config = Config::default();
-    config.thresholds.large_file_lines = 2;
+    let config = parsed("[thresholds]\nlarge_file_lines = 2\n");
     let files = [
         ("src/big.rs", "a\nb\n\nc\n"),
         ("src/small.rs", "a\n"),
@@ -175,8 +177,7 @@ fn suppressions_count_per_ten_thousand_code_lines() {
 #[test]
 fn excluded_paths_are_never_measured() {
     let files = [("vendor/x/big.rs", "a\nb\nc\n"), ("src/a.rs", "a\n")];
-    let mut config = Config::default();
-    config.thresholds.large_file_lines = 2;
+    let config = parsed("[thresholds]\nlarge_file_lines = 2\n");
     let got = reading(Metric::LargeFiles, &files, &History::default(), &config);
     assert_eq!(got, value(0, Some(1), 0.0));
 }
@@ -234,4 +235,42 @@ fn a_ratio_with_nothing_on_either_side_reads_zero() {
         &Config::default(),
     );
     assert_eq!(got, value(0, Some(0), 0.0));
+}
+
+#[test]
+fn a_window_repeated_inside_one_file_counts_and_a_unique_one_does_not() {
+    let block = (0..3)
+        .map(|n| format!("line {n}\n"))
+        .collect::<Vec<_>>()
+        .concat();
+    let text = format!("{block}unique\n{block}");
+    let files = [
+        ("sql/a.sql", text.as_str()),
+        ("sql/b.sql", "other\nlines\nhere\n"),
+    ];
+    let config = parsed("[thresholds]\nwindow_lines = 3\n");
+    let got = reading(Metric::WindowClones, &files, &History::default(), &config);
+    assert_eq!(got, value(6, Some(10), 60.0));
+}
+
+#[test]
+fn the_configured_rust_product_paths_count_up_to_the_test_module() {
+    let files = [(
+        "engine/lib.rs",
+        "fn a() {}\nfn b() {}\n#[cfg(test)]\nmod t {}\n",
+    )];
+    let config = parsed(
+        "[paths]\nproduct = [\"engine/**\"]\nproduct_rust = [\"engine/**/*.rs\"]\n\
+         tooling = [\"engine/lib.rs\"]\n",
+    );
+    let got = reading(Metric::ToolingRatio, &files, &History::default(), &config);
+    assert_eq!(got, value(4, Some(2), 2.0));
+}
+
+#[test]
+fn an_excluded_product_path_does_not_make_a_commit_product_work() {
+    let history = History::from_commits(90, &[&["src/gen/x.rs"], &["src/a.rs"]]);
+    let config = parsed("[paths]\nexclude = [\"src/gen/**\"]\n");
+    let got = reading(Metric::ProcessCommits, &[], &history, &config);
+    assert_eq!(got, value(1, Some(2), 50.0));
 }

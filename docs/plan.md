@@ -24,6 +24,13 @@ repository, with that repository's paths in a configuration file instead of in t
   there, which in its one repository never happened; in an arbitrary one it would.
 - **The tree is read through git, in memory.** `git ls-tree` sizes it against a bound before
   `git cat-file --batch` reads it, and every git call has a deadline and an output cap.
+- **No caller setting moves a number.** Every call runs at the work tree's top level, the tree
+  is listed with `--full-tree`, and history comes from `git rev-list` and `git diff-tree -z`,
+  plumbing that no user configuration reshapes and that never quotes a name. The window ends
+  at the commit's own time as well as starting 90 days before it; the original only bounded
+  the start, which an ancestor dated after its child could pass.
+- **The configuration is a checked type.** Deserializing goes through the same checks as
+  parsing, and the commit's file is read, strictly as UTF-8, before the tree it bounds.
 
 ## Slices
 

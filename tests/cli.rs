@@ -67,9 +67,16 @@ impl Repo {
 }
 
 fn measure(repo: &Path, extra: &[&str]) -> (Output, PathBuf, TempDir) {
+    measure_env(repo, extra, &[])
+}
+
+/// [`measure`] with extra environment variables, such as git configuration through
+/// `GIT_CONFIG_COUNT`, `GIT_CONFIG_KEY_n` and `GIT_CONFIG_VALUE_n`.
+fn measure_env(repo: &Path, extra: &[&str], env: &[(&str, &str)]) -> (Output, PathBuf, TempDir) {
     let out = tempfile::tempdir().unwrap_or_else(|e| unreachable!("tempdir: {e}"));
     let dir = out.path().join("run");
     let output = Command::new(BIN)
+        .envs(env.iter().copied())
         .arg("measure")
         .arg("--repo")
         .arg(repo)
@@ -233,6 +240,116 @@ fn a_repeated_flag_is_refused() {
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
         !output.status.success() && stderr.contains("cannot be used multiple times"),
+        "{stderr}"
+    );
+}
+
+fn counts(run: &serde_json::Value, id: &str) -> (serde_json::Value, serde_json::Value) {
+    let row = metric(run, id);
+    (row["numerator"].clone(), row["denominator"].clone())
+}
+
+fn ok_run(output: &Output, file: &Path) -> serde_json::Value {
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    json(file)
+}
+
+#[test]
+fn a_subdirectory_measures_the_whole_commit() {
+    let mut repo = Repo::new();
+    repo.commit(&[
+        ("src/lib.rs", "fn a() {}\n"),
+        ("README.md", "four words of prose\n"),
+        (
+            "maint-scorecard.toml",
+            "[metrics.suppressions]\nenabled = false\n",
+        ),
+    ]);
+    let (output, file, _keep) = measure(&repo.path().join("src"), &[]);
+    let run = ok_run(&output, &file);
+    assert_eq!(metric(&run, "doc_words")["value"], 4.0);
+    assert_eq!(run["absolute"]["product_lines"], 1);
+    let ids = run["metrics"]
+        .as_array()
+        .map(|rows| rows.iter().any(|r| r["id"] == "suppressions"));
+    assert_eq!(ids, Some(false), "the root configuration was read");
+}
+
+#[test]
+fn the_callers_git_configuration_does_not_move_the_history() {
+    let mut repo = Repo::new();
+    repo.commit(&[("src/lib.rs", "fn a() {}\n")]);
+    repo.commit(&[("README.md", "x\n")]);
+    let showroot = [
+        ("GIT_CONFIG_COUNT", "2"),
+        ("GIT_CONFIG_KEY_0", "log.showRoot"),
+        ("GIT_CONFIG_VALUE_0", "false"),
+        ("GIT_CONFIG_KEY_1", "diff.relative"),
+        ("GIT_CONFIG_VALUE_1", "true"),
+    ];
+    let (output, file, _keep) = measure_env(repo.path(), &[], &showroot);
+    let run = ok_run(&output, &file);
+    assert_eq!(counts(&run, "process_commits"), (1.into(), 2.into()));
+}
+
+#[test]
+fn an_ancestor_dated_after_the_commit_is_outside_its_window() {
+    let mut repo = Repo::new();
+    repo.commits = 10; // the parent is dated ten days after its child
+    repo.commit(&[("README.md", "x\n")]);
+    repo.commits = 0;
+    repo.commit(&[("src/lib.rs", "fn a() {}\n")]);
+    let (output, file, _keep) = measure(repo.path(), &[]);
+    let run = ok_run(&output, &file);
+    assert_eq!(counts(&run, "process_commits"), (0.into(), 1.into()));
+}
+
+#[test]
+fn a_name_git_would_quote_is_read_as_written() {
+    let mut repo = Repo::new();
+    repo.commit(&[("README.md", "x\n")]);
+    repo.commit(&[("src/a\"b\tc.rs", "fn a() {}\n")]);
+    let (output, file, _keep) = measure(repo.path(), &[]);
+    let run = ok_run(&output, &file);
+    assert_eq!(counts(&run, "process_commits"), (1.into(), 2.into()));
+}
+
+#[test]
+fn the_commits_own_size_bound_is_enforced() {
+    let mut repo = Repo::new();
+    repo.commit(&[
+        (
+            "maint-scorecard.toml",
+            "[thresholds]\nmax_tree_bytes = 1024\n",
+        ),
+        ("src/a.rs", &"x".repeat(4096)),
+    ]);
+    let (output, _, _keep) = measure(repo.path(), &[]);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        !output.status.success() && stderr.contains("above the 1024 byte bound"),
+        "{stderr}"
+    );
+}
+
+#[test]
+fn a_configuration_that_is_not_utf8_is_refused() {
+    let mut repo = Repo::new();
+    std::fs::write(
+        repo.path().join("maint-scorecard.toml"),
+        b"# a comment \xff\n[thresholds]\n",
+    )
+    .unwrap_or_else(|e| unreachable!("write: {e}"));
+    let sha = repo.commit(&[]);
+    let (output, file, _keep) = measure(repo.path(), &[]);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(!output.status.success() && !file.exists());
+    assert!(
+        stderr.contains(&format!("{sha}:maint-scorecard.toml")) && stderr.contains("not UTF-8"),
         "{stderr}"
     );
 }
