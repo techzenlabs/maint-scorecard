@@ -1,16 +1,25 @@
 //! Each reading against a tree built in memory, so every count is one the test can state.
 
 use maint_scorecard::config::{Band, Config};
+use maint_scorecard::disk::Disk;
 use maint_scorecard::history::History;
 use maint_scorecard::measure::{band_score, measure_tree};
 use maint_scorecard::metric::Metric;
-use maint_scorecard::readings::{Facts, Reading, cites_issue, read};
+use maint_scorecard::readings::{Facts, Inputs, Reading, cites_issue, read};
 use maint_scorecard::tree::{Tree, lines};
 
 fn reading(metric: Metric, files: &[(&str, &str)], history: &History, config: &Config) -> Reading {
     let tree = Tree::from_texts("0", 0, files);
     let facts = Facts::gather(&tree, config, history);
-    read(metric, &tree, config, history, &facts)
+    let disk = Disk::none();
+    let inputs = Inputs {
+        tree: &tree,
+        history,
+        config,
+        facts: &facts,
+        disk: &disk,
+    };
+    read(metric, &inputs).unwrap_or_else(|e| unreachable!("a tool-free reading refused: {e}"))
 }
 
 fn parsed(text: &str) -> Config {
@@ -203,8 +212,13 @@ fn the_band_is_linear_between_green_and_red_and_clamped() {
 #[test]
 fn a_missing_reading_leaves_no_score_but_a_partial_one() {
     let tree = Tree::from_texts("0", 0, &[("scripts/x.py", "a = 1\n")]);
-    let got =
-        measure_tree(&tree, &History::default(), &Config::default()).map_err(|e| e.to_string());
+    let got = measure_tree(
+        &tree,
+        &History::default(),
+        &Config::default(),
+        &Disk::none(),
+    )
+    .map_err(|e| e.to_string());
     let got = got
         .as_ref()
         .map(|m| (m.score, m.partial_score.is_some(), m.missing.clone()));
@@ -215,7 +229,8 @@ fn a_missing_reading_leaves_no_score_but_a_partial_one() {
 fn a_disabled_metric_is_neither_read_nor_weighed() {
     let config = Config::parse("[metrics.tooling_ratio]\nenabled = false\n", "test");
     let tree = Tree::from_texts("0", 0, &[("scripts/x.py", "a = 1\n")]);
-    let got = config.and_then(|config| measure_tree(&tree, &History::default(), &config));
+    let got =
+        config.and_then(|config| measure_tree(&tree, &History::default(), &config, &Disk::none()));
     let got = got.map(|m| {
         (
             m.score.is_some(),

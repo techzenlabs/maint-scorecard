@@ -115,6 +115,105 @@ fn deserializing_directly_runs_the_same_checks() {
 }
 
 #[test]
+fn deserializing_directly_checks_the_token_clone_settings() {
+    for (text, said) in [
+        (
+            "[token_clones]\ntokens = 39\n",
+            "token_clones.tokens must be in 40..=500, not 39",
+        ),
+        (
+            "[token_clones.exclusions]\n\"src/a.rs\" = \" \"\n",
+            "src/a.rs needs a reason",
+        ),
+    ] {
+        let got = toml::from_str::<Config>(text).map(|_| ());
+        assert!(
+            got.as_ref().is_err_and(|e| e.to_string().contains(said)),
+            "{text}: {got:?}"
+        );
+    }
+}
+
+#[test]
 fn an_invalid_glob_is_refused() {
     assert!(refusal("[paths]\nproduct = [\"src/[\"]\n").contains("maint-scorecard.toml"));
+}
+
+#[test]
+fn token_clone_settings_outside_their_bounds_are_refused() {
+    for (text, said) in [
+        (
+            "tokens = 39",
+            "token_clones.tokens must be in 40..=500, not 39",
+        ),
+        (
+            "tokens = 501",
+            "token_clones.tokens must be in 40..=500, not 501",
+        ),
+        (
+            "window = 0",
+            "token_clones.window must be in 1..=100, not 0",
+        ),
+        (
+            "window = 101",
+            "token_clones.window must be in 1..=100, not 101",
+        ),
+    ] {
+        let got = refusal(&format!("[token_clones]\n{text}\n"));
+        assert!(got.contains(said), "{text}: {got}");
+    }
+    assert_eq!(
+        refusal("[token_clones]\ntokens = 40\nwindow = 100\n"),
+        "accepted"
+    );
+}
+
+#[test]
+fn a_token_clone_exclusion_names_one_file_in_the_scope() {
+    for path in [
+        "src/*.rs",
+        "src/../a.rs",
+        "src//a.rs",
+        "src/{a,b}.rs",
+        "src/a.js",
+    ] {
+        let got = refusal(&format!(
+            "[token_clones.exclusions]\n\"{path}\" = \"why\"\n"
+        ));
+        assert!(
+            got.contains(&format!(
+                "{path} is not one .rs or .py file inside token_clones.scope"
+            )),
+            "{path}: {got}"
+        );
+    }
+    assert_eq!(
+        refusal("[token_clones.exclusions]\n\"src/a.rs\" = \"why\"\n"),
+        "accepted"
+    );
+}
+
+/// The share's whole is the scope's Rust and Python files only, so an exclusion of any other
+/// file, even one a broad scope matches, would count lines the whole never holds.
+#[test]
+fn a_token_clone_exclusion_is_a_rust_or_python_file_even_in_a_broad_scope() {
+    let broad = "[token_clones]\nscope = [\"src/**\"]\n[token_clones.exclusions]\n";
+    let got = refusal(&format!("{broad}\"src/data.json\" = \"generated data\"\n"));
+    assert!(
+        got.contains("src/data.json is not one .rs or .py file inside token_clones.scope"),
+        "{got}"
+    );
+    for path in ["src/a.rs", "src/a.py"] {
+        assert_eq!(
+            refusal(&format!("{broad}\"{path}\" = \"why\"\n")),
+            "accepted",
+            "{path}"
+        );
+    }
+}
+
+#[test]
+fn a_token_clone_exclusion_gives_its_reason() {
+    let got = refusal("[token_clones.exclusions]\n\"src/a.rs\" = \"  \"\n");
+    assert!(got.contains("src/a.rs needs a reason"), "{got}");
 }

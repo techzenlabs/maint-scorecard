@@ -366,3 +366,31 @@ fn a_file_named_like_a_commit_is_a_path_not_a_commit() {
     let run = ok_run(&output, &file);
     assert_eq!(counts(&run, "process_commits"), (1.into(), 2.into()));
 }
+
+#[test]
+fn the_measurement_records_how_many_token_clone_groups_it_found() {
+    let line = |n: usize| format!("    let a{n} = {n};\n");
+    let body = (0..22).fold(String::new(), |body, n| body + &line(n));
+    let copy = format!("fn f() {{\n{body}    a();\n}}\n");
+    let mut repo = Repo::new();
+    repo.commit(&[("src/a.rs", &copy), ("src/b.rs", &copy)]);
+    let (output, file, _keep) = measure(repo.path(), &[]);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let run = json(&file);
+    assert_eq!(run["token_clone_groups"], 1);
+    let clones = metric(&run, "token_clones");
+    assert_eq!(
+        (clones["origin"].clone(), clones["numerator"].clone()),
+        ("D1".into(), 50.into())
+    );
+
+    let disk = repo.path().join("off.toml");
+    std::fs::write(&disk, "[metrics.token_clones]\nenabled = false\n")
+        .unwrap_or_else(|e| unreachable!("write: {e}"));
+    let (_, file, _keep) = measure(repo.path(), &["--config", &disk.to_string_lossy()]);
+    assert!(json(&file)["token_clone_groups"].is_null());
+}

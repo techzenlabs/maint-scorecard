@@ -22,6 +22,37 @@ repository, with that repository's paths in a configuration file instead of in t
   `partial_score`.
 - **Empty is not missing.** A share over an empty whole reads 0. The Python divided and crashed
   there, which in its one repository never happened; in an arbitrary one it would.
+- **Token words are the original's, byte for byte.** A clone group is decided by equal words,
+  and the anchors by the words' hashes, so a word spelled differently moves both. Rust is read
+  through the tree-sitter crate at 0.25 and tree-sitter-rust pinned at 0.24.0, the versions the
+  original ran, and a leaf's word is its node kind and its text. Python is tokenized natively,
+  following CPython 3.14's `tokenize` down to how it splits f-strings, and over the parity
+  commit's Python files it gave the same words, lines and test flags as the original. Each
+  word's code is its BLAKE2b digest at eight bytes, as `hashlib` gave it, and the rolling
+  hash and winnowing are the original's, mod 2^64.
+- **An unreadable source leaves the metric unread.** A file that does not parse or tokenize,
+  one that looks vendored or generated, or an inventory past its bounds gives `token_clones` no
+  reading, with the reason. The original refused the whole report; here the other metrics are
+  still read, and the score is withheld as for any missing metric. Python is tokenized, not
+  parsed, so text that tokenizes but would not parse is read where the original refused it. A
+  Rust grammar that does not load is a defect in this tool's build, not in the repository, so
+  it refuses the run instead.
+- **Exclusions are the original's.** Each names one `.rs` or `.py` file inside
+  `token_clones.scope`, with a reason, and anything else is refused: the share's whole is only
+  the scope's Rust and Python files, so an excluded file of another kind would add lines to the
+  part that the whole never holds, and could put the share above 100%. An excluded file is not
+  read, but it still counts toward the inventory's file and byte bounds, as it did there.
+- **Test code is configuration.** Which paths are tests throughout, and which Python `def` and
+  `class` names mark a test, are `token_clones.fixture_paths` and `fixture_names`. The defaults
+  are common conventions; the original repository's own naming markers live in the parity
+  configuration, outside this repository. Rust's `#[cfg(test)]` and test attributes are the
+  language's, so they are code.
+- **Two of the original's edges are kept, for the series.** An excluded file counts all its
+  lines as copied even when `paths.exclude` keeps it out of the whole, and a Python copy that
+  ends at the end of a file counts the line after it, where `tokenize` puts the closing
+  `DEDENT`. Both are a handful of lines in a real repository, and the original counted both.
+- **No CPU-time bound.** The original bounded each phase's CPU seconds; here the token bound
+  bounds the work.
 - **The tree is read through git, in memory.** `git ls-tree` sizes it against a bound before
   `git cat-file --batch` reads it, and every git call has a deadline and an output cap.
 - **No caller setting moves a number.** Every call runs at the work tree's top level, the tree
@@ -38,9 +69,11 @@ repository, with that repository's paths in a configuration file instead of in t
    `issue_citations` (D6), `config_comments` (D7), `doc_words` (D8), `agent_file_words` (D9),
    `stale_doc_paths` (D10), `tooling_ratio` (D11), `process_commits` (D14), `suppressions`
    (D17), the score, `measure.json` and the configuration.
-2. **Token clones (D1), #1.** Exact-token winnowing over Rust and Python: 120-token anchors from
-   windows of 20 fingerprints, members' lines counted as duplicated. A native tokenizer for
-   each language, no Python.
+2. **Done: token clones (D1), #1.** `token_clones`: exact-token winnowing over Rust and Python,
+   120-token anchors from windows of 20 fingerprints, every line of every member counted once,
+   and the group count in `measure.json` as `token_clone_groups`. With the original
+   repository's paths and exclusions in a configuration file, it reproduced the stored run's
+   value, numerator, denominator and group count exactly.
 3. **Complexity and hotspots (D3, D5), #2.** Function NLOC in functions with CCN above 10, and files
    with 50 or more commits in the window and a summed CCN of 500 or more. The Python ran
    `lizard`; whether to call it or compute CCN natively for Rust is this slice's first call.

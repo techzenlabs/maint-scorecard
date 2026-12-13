@@ -12,6 +12,8 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use regex::Regex;
 
 use crate::config::{Config, PathSet, WindowFamily};
+use crate::disk::Disk;
+use crate::error::Refusal;
 use crate::history::History;
 use crate::metric::Metric;
 use crate::tree::{Tree, nonblank};
@@ -39,7 +41,7 @@ impl Reading {
     }
 
     /// `scale × part / whole`; an empty whole reads 0.
-    fn share(part: u64, whole: u64, scale: f64) -> Self {
+    pub(crate) fn share(part: u64, whole: u64, scale: f64) -> Self {
         let value = if whole == 0 {
             0.0
         } else {
@@ -114,16 +116,33 @@ impl Facts {
     }
 }
 
+/// What every reading may read: the tree, its history, the configuration, the facts gathered
+/// once from them, and the commit on disk for a metric that runs an external tool.
+pub struct Inputs<'a> {
+    pub tree: &'a Tree,
+    pub history: &'a History,
+    pub config: &'a Config,
+    pub facts: &'a Facts,
+    pub disk: &'a Disk<'a>,
+}
+
 /// The reading of one metric.
-#[must_use]
-pub fn read(
-    metric: Metric,
-    tree: &Tree,
-    config: &Config,
-    history: &History,
-    facts: &Facts,
-) -> Reading {
-    match metric {
+///
+/// # Errors
+///
+/// Refuses when a metric's external tool fails: a failed reading is never a zero. The tool-free
+/// metrics never refuse, save `token_clones` when the Rust grammar built into this tool does not
+/// load; a source the token-clone inventory cannot read leaves that metric unread instead.
+pub fn read(metric: Metric, inputs: &Inputs<'_>) -> Result<Reading, Refusal> {
+    let Inputs {
+        tree,
+        history,
+        config,
+        facts,
+        disk: _,
+    } = *inputs;
+    Ok(match metric {
+        Metric::TokenClones => crate::clones::reading(tree, config)?.0,
         Metric::WindowClones => window_clones(tree, config),
         Metric::LargeFiles => large_files(facts, config.thresholds().large_file_lines),
         Metric::IssueCitations => issue_citations(tree, config),
@@ -137,7 +156,7 @@ pub fn read(
         Metric::ToolingRatio => tooling_ratio(tree, config),
         Metric::ProcessCommits => process_commits(history, config),
         Metric::Suppressions => suppressions(tree, config),
-    }
+    })
 }
 
 fn docs<'a>(tree: &'a Tree, config: &'a Config) -> impl Iterator<Item = &'a str> {

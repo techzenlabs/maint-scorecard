@@ -21,6 +21,8 @@ pub struct Tree {
     pub commit_unix: i64,
     /// Every regular file's path, sorted, mapped to its text (invalid UTF-8 replaced).
     texts: BTreeMap<String, String>,
+    /// The regular files' total size in bytes, as git recorded it.
+    bytes: u64,
 }
 
 impl Tree {
@@ -75,13 +77,19 @@ impl Tree {
             committed: committed.to_owned(),
             commit_unix,
             texts,
+            bytes,
         })
     }
 
     /// A tree built from paths and texts, for tests of the metrics.
     #[must_use]
     pub fn from_texts(sha: &str, commit_unix: i64, files: &[(&str, &str)]) -> Self {
+        let bytes = files
+            .iter()
+            .map(|(_, text)| u64::try_from(text.len()).unwrap_or(u64::MAX))
+            .fold(0, u64::saturating_add);
         Self {
+            bytes,
             sha: sha.to_owned(),
             committed: String::new(),
             commit_unix,
@@ -95,6 +103,18 @@ impl Tree {
     /// Every regular file's path, sorted.
     pub fn files(&self) -> impl Iterator<Item = &str> {
         self.texts.keys().map(String::as_str)
+    }
+
+    /// The regular files' total size in bytes.
+    #[must_use]
+    pub fn bytes(&self) -> u64 {
+        self.bytes
+    }
+
+    /// How many regular files the tree holds.
+    #[must_use]
+    pub fn file_count(&self) -> u64 {
+        u64::try_from(self.texts.len()).unwrap_or(u64::MAX)
     }
 
     #[must_use]

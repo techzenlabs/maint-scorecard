@@ -51,6 +51,12 @@ pub enum Refusal {
     #[error("the tree at {sha} holds {bytes} bytes of regular files, above the {limit} byte bound")]
     TreeTooLarge { sha: String, bytes: u64, limit: u64 },
 
+    #[error("the {language} grammar built into this tool does not load: {detail}")]
+    Grammar {
+        language: &'static str,
+        detail: String,
+    },
+
     #[error("configuration {origin}: {message}")]
     Config { origin: String, message: String },
 

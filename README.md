@@ -33,6 +33,7 @@ another repository.
 
 | id | value | green / red | weight | a rise means |
 |---|---|---|---|---|
+| `token_clones` | % of in-scope Rust and Python lines inside a copy of 120 tokens or more, exact token for token | 1 / 6 | 8 | code copied instead of shared |
 | `window_clones` | % of lines, per language family (SQL, templates, HCL, CI YAML), inside a whitespace-normalized 10-line window that repeats | 5 / 25 | 5 | copies outside the code |
 | `large_files` | % of nonblank code lines in files over 1,500 nonblank lines | 15 / 70 | 6 | files too big to hold in your head |
 | `issue_citations` | % of code comment lines citing an issue number (`#` and one to five digits, standing alone) | 2 / 20 | 5 | comments narrating history |
@@ -43,6 +44,23 @@ another repository.
 | `tooling_ratio` | nonblank tooling lines (`scripts/`, `xtask/`, `tools/`) per product line | 0.25 / 1.25 | 5 | tooling outgrowing the product |
 | `process_commits` | % of the last 90 days' commits that touch no product path | 15 / 50 | 4 | effort spent on process |
 | `suppressions` | `#[allow(`, `# noqa` and `type: ignore` per 10,000 nonblank code lines | 3 / 15 | 1 | findings silenced, not fixed |
+
+`token_clones` tokenizes each file natively: Rust through tree-sitter-rust, Python as CPython
+3.14's `tokenize` module splits it. Every run of `tokens` tokens is fingerprinted, winnowing keeps
+the least fingerprint of each `window` consecutive ones as an anchor, and the places an anchor
+occurs whose tokens are equal form a clone group. A copy of `tokens + window - 1` tokens always
+shares an anchor; a shorter one may. Every line from a member's first token to its last counts
+once. Test code (a fixture path, a Rust item under `#[cfg(test)]` or a test attribute, a Python
+`def` or `class` with a fixture name) is compared apart from production code, so no copy spans
+the two, though a group can hold members of both. The whole is every line of the in-scope files.
+`measure.json` records the number of groups as `token_clone_groups`.
+
+The reading is missing, not zero, when a file does not parse as Rust or tokenize as Python, when
+a file sits under a directory named `vendor`, `vendored` or `generated` or has a generated-code
+header in its first ten lines, or when the inventory passes its bounds: 5,000 files, 64 MiB in
+all, 4 MiB in one file, 8 million tokens, 20,000 groups or 100,000 members. An unread file would
+make the share a guess. Name the file in `token_clones.exclusions` with a reason, or in
+`paths.exclude`.
 
 A product line is a nonblank line of a product file that `product_rust` names (by default any
 Rust file under a `src/` directory), up to its first `#[cfg(test)]` line, or of a product file
@@ -74,11 +92,29 @@ red = 900000          # move a band
 enabled = false       # or drop a metric from the score
 ```
 
+The token-clone inventory has a table of its own. Every line of an excluded file the tree holds
+counts as copied, so an exclusion records debt rather than hiding it; this holds even for a file
+`paths.exclude` keeps out of the whole, as it did in the scorecard this was ported from.
+
+```toml
+[token_clones]
+scope = ["**/*.rs", "**/*.py"]       # the default; paths.exclude still applies
+tokens = 120                         # 40 to 500
+window = 20                          # 1 to 100
+fixture_paths = ["**/tests/**", "**/fixtures/**", "**/tests.*", "**/*_tests.*", "**/test_*"]
+fixture_names = ["test_*", "Test*"]  # Python def and class names
+
+[token_clones.exclusions]
+"src/schema.rs" = "Written by the schema generator; regenerated, never edited."
+```
+
 Paths are globs: `*` stays inside one directory and `**` crosses them. An unknown key or an
 override naming no metric is refused, so a typo cannot fall back to a default. So are a band
 whose ends are not finite numbers a finite nonzero distance apart, a weight above 1,000,
-`history_days` outside 1 to 3,650, `window_lines` outside 1 to 200, and a configuration file
-that is not UTF-8 or is over 1 MiB. The file in the commit is read before the tree, so its
+`history_days` outside 1 to 3,650, `window_lines` outside 1 to 200, a token-clone exclusion that
+is not one `.rs` or `.py` file inside the token-clone scope or that gives no reason, and a
+configuration file that is not UTF-8 or is over 1 MiB. An exclusion still counts toward the
+inventory's file and byte bounds. The file in the commit is read before the tree, so its
 `max_tree_bytes` (default 1 GiB) bounds the tree read. Changing a band,
 weight or path set starts a new series; `measure.json` records the configuration it ran under.
 
