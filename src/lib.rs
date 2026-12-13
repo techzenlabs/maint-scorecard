@@ -13,6 +13,7 @@ pub mod history;
 pub mod lizard;
 pub mod measure;
 pub mod metric;
+pub mod outside;
 mod process;
 pub mod readings;
 pub mod tokens;

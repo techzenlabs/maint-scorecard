@@ -14,6 +14,7 @@ use crate::git;
 use crate::history::History;
 use crate::lizard::{self, Function, Lizard};
 use crate::metric::Metric;
+use crate::outside::{self, OrphanParts};
 use crate::readings::{self, Facts, Inputs, Reading};
 use crate::tree::Tree;
 
@@ -37,6 +38,9 @@ pub struct Measurement {
     pub weight_enabled: u32,
     pub missing: Vec<&'static str>,
     pub metrics: Vec<Row>,
+    /// What `orphans` was summed from, when it was read.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub orphan_parts: Option<OrphanParts>,
     /// Numbers published beside the score because a ratio can improve while the pile grows.
     pub absolute: Absolute,
     /// How many exact-token clone groups the `token_clones` reading found; none when that
@@ -177,7 +181,11 @@ pub fn measure_tree(
         disk,
         lizard: &lizard,
     };
-    let (rows, token_clone_groups) = rows(&inputs)?;
+    let Read {
+        rows,
+        token_clone_groups,
+        orphan_parts,
+    } = read(&inputs)?;
     let (weight_measured, weight_enabled, partial_score) = weigh(&rows);
     let missing: Vec<&'static str> = rows
         .iter()
@@ -209,6 +217,7 @@ pub fn measure_tree(
         weight_enabled,
         missing,
         metrics: rows,
+        orphan_parts,
         absolute: absolute(tree, config),
         token_clone_groups,
         hotspot_files: functions
@@ -219,23 +228,42 @@ pub fn measure_tree(
     })
 }
 
-/// Every enabled metric's row, in report order, and the token-clone group count when that
-/// metric was read.
-fn rows(inputs: &Inputs<'_>) -> Result<(Vec<Row>, Option<u64>), Refusal> {
-    let config = inputs.config;
+/// Every enabled metric's row, with what two of the readings found beside their rows.
+struct Read {
+    /// In report order.
+    rows: Vec<Row>,
+    /// The token-clone group count, when that metric was read.
+    token_clone_groups: Option<u64>,
+    /// What `orphans` was summed from, when it was read.
+    orphan_parts: Option<OrphanParts>,
+}
+
+fn read(inputs: &Inputs<'_>) -> Result<Read, Refusal> {
+    let Inputs { tree, config, .. } = *inputs;
     let mut rows = Vec::new();
     let mut groups = None;
-    for metric in Metric::ALL.into_iter().filter(|m| config.enabled(*m)) {
-        let reading = if metric == Metric::TokenClones {
-            let (reading, found) = clones::reading(inputs.tree, config)?;
-            groups = found;
-            reading
-        } else {
-            readings::read(metric, inputs)?
+    let mut orphan_parts = None;
+    for metric in Metric::ALL.into_iter().filter(|m| config.enabled(*m, tree)) {
+        let reading = match metric {
+            Metric::TokenClones => {
+                let (reading, found) = clones::reading(tree, config)?;
+                groups = found;
+                reading
+            }
+            Metric::Orphans => {
+                let (reading, parts) = outside::orphans(inputs)?;
+                orphan_parts = parts;
+                reading
+            }
+            _ => readings::read(metric, inputs)?,
         };
         rows.push(row(metric, config.band(metric), reading));
     }
-    Ok((rows, groups))
+    Ok(Read {
+        rows,
+        token_clone_groups: groups,
+        orphan_parts,
+    })
 }
 
 /// The measured weight, the enabled weight, and the weighted mean of the measured scores.

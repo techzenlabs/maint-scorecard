@@ -2,6 +2,7 @@
 
 use maint_scorecard::config::Config;
 use maint_scorecard::metric::Metric;
+use maint_scorecard::tree::Tree;
 
 fn refusal(text: &str) -> String {
     match Config::parse(text, "maint-scorecard.toml") {
@@ -239,6 +240,77 @@ fn deserializing_directly_checks_the_lizard_timeout() {
         got.as_ref().is_err_and(|e| e
             .to_string()
             .contains("thresholds.lizard_timeout_seconds must be at least 1")),
+        "{got:?}"
+    );
+}
+
+#[test]
+fn the_outside_readings_refuse_settings_they_cannot_run() {
+    for (text, expected) in [
+        (
+            "[flake]\nsystem = \"x86_64-linux#x\"\n",
+            "flake.system must be",
+        ),
+        ("[flake]\nsystem = \"\"\n", "flake.system must be"),
+        ("[ci]\nworkflow = \"\"\n", "ci.workflow is empty"),
+        (
+            "[metrics.ci_minutes]\nenabled = true\n",
+            "ci_minutes is enabled but ci.workflow names no workflow",
+        ),
+        (
+            "[orphans]\npython = [\"../elsewhere\"]\n",
+            "orphans.python must name paths inside",
+        ),
+        (
+            "[orphans]\npython = [\"/abs\"]\n",
+            "orphans.python must name paths inside",
+        ),
+        (
+            "[orphans]\npython = [\"\"]\n",
+            "orphans.python must name paths inside",
+        ),
+        ("[orphans]\npython_exclude = [\"a,b\"]\n", "holds a comma"),
+        ("[orphans]\nscript = []\n", "unknown field `script`"),
+    ] {
+        let got = refusal(text);
+        assert!(got.contains(expected), "{text}: {got}");
+    }
+    assert_eq!(
+        refusal("[ci]\nworkflow = \"ci.yml\"\n[metrics.ci_minutes]\nenabled = true\n"),
+        "accepted"
+    );
+}
+
+#[test]
+fn flake_checks_and_ci_minutes_are_on_only_where_they_can_be_read() {
+    let bare = Tree::from_texts("0", 0, &[("src/lib.rs", "")]);
+    let flake = Tree::from_texts("0", 0, &[("flake.nix", "")]);
+    let defaults = Config::default();
+    assert!(!defaults.enabled(Metric::FlakeChecks, &bare));
+    assert!(defaults.enabled(Metric::FlakeChecks, &flake));
+    assert!(!defaults.enabled(Metric::CiMinutes, &flake));
+    assert!(defaults.enabled(Metric::Orphans, &bare));
+    let configured = Config::parse(
+        "[ci]\nworkflow = \"ci.yml\"\n[metrics.flake_checks]\nenabled = false\n",
+        "t",
+    )
+    .map_err(|e| e.to_string());
+    let on = configured.map(|c| {
+        (
+            c.enabled(Metric::CiMinutes, &bare),
+            c.enabled(Metric::FlakeChecks, &flake),
+        )
+    });
+    assert_eq!(on, Ok((true, false)));
+}
+
+#[test]
+fn deserializing_directly_checks_the_outside_settings() {
+    let text = "[ci]\nworkflow = \"\"\n";
+    let got = toml::from_str::<Config>(text).map(|_| ());
+    assert!(
+        got.as_ref()
+            .is_err_and(|e| e.to_string().contains("ci.workflow is empty")),
         "{got:?}"
     );
 }

@@ -44,7 +44,10 @@ another repository.
 | `agent_file_words` | words in `AGENTS.md` and `CLAUDE.md`, which every agent session loads | 1,000 / 5,000 | 2 | per-session reading cost |
 | `stale_doc_paths` | % of backticked repository paths in current-state documentation that do not exist | 1 / 10 | 3 | documentation rot |
 | `tooling_ratio` | nonblank tooling lines (`scripts/`, `xtask/`, `tools/`) per product line | 0.25 / 1.25 | 5 | tooling outgrowing the product |
+| `flake_checks` | attributes of the flake's `checks.<system>`, through `nix eval` | 60 / 250 | 3 | gates piling up faster than they retire |
 | `process_commits` | % of the last 90 days' commits that touch no product path | 15 / 50 | 4 | effort spent on process |
+| `ci_minutes` | median wall minutes of the configured workflow's last 100 green pull request runs finished by the commit time, through `gh` | 10 / 45 | 3 | a slower wait for every change |
+| `orphans` | unused crates (cargo-machete), vulture findings at 80% confidence, and just recipes and scripts nothing references | 0 / 20 | 1 | code and tooling nobody calls |
 | `suppressions` | `#[allow(`, `# noqa` and `type: ignore` per 10,000 nonblank code lines | 3 / 15 | 1 | findings silenced, not fixed |
 
 `token_clones` tokenizes each file natively: Rust through tree-sitter-rust, Python as CPython
@@ -85,6 +88,32 @@ leaves holding that output is stopped too. `measure.json` records the version un
 `[path, nonblank lines, commits in the window, summed complexity]`, the fourth element only when
 lizard read the tree.
 
+Three metrics read the outside world, and each is optional. `flake_checks` is measured when the
+commit holds `flake.nix`, `ci_minutes` when `[ci] workflow` names a workflow, and `orphans`
+always; an override's `enabled` decides over either rule. A program that is not installed leaves
+its metric without a reading, as does a flake evaluation that exits nonzero or prints no count.
+A program that runs and fails refuses the run: `gh` answering 404 for an account that cannot
+read the repository is no measurement, not a quiet one. The package carries cargo-machete,
+vulture, just and, last on `PATH`, gh; `flake_checks` uses the `nix` already on `PATH`.
+
+- `flake_checks` evaluates `git+file://REPO?rev=SHA#checks.SYSTEM`, so it counts the measured
+  commit's checks, not the working tree's.
+- `ci_minutes` asks `gh run list` in the repository for at most 300 green `pull_request` runs
+  created by the commit time, keeps those whose last update is no later than it, and takes the
+  median of the latest-created 100: a run that finishes later cannot move an old commit's
+  number, though a rerun moves its own run's finish. The value is rounded to one decimal; the
+  numerator is how many runs the median was taken over.
+- `orphans` sums three parts, recorded as `orphan_parts` in `measure.json`. cargo-machete's
+  unused dependencies, when the commit has a root `Cargo.toml`. vulture's findings at 80%
+  confidence over the paths in `[orphans] python` that the commit holds, when it holds any. And
+  each recipe of a root `justfile` that no other recipe and no file in `[orphans] references`
+  names, plus each script in `[orphans] scripts` that no file but its own names: no file in
+  those references and not the justfile, each searched on its own. A script is named by its
+  file name anywhere, or by `import STEM` or `from STEM` standing as words of their own. A
+  recipe is named only with no word character or `-` beside it. cargo-machete must exit 1
+  exactly when it lists a crate and vulture 3 exactly when it reports a finding; an exit that
+  disagrees with the output refuses.
+
 A metric with nothing to read, such as a share of comment lines in a repository with no comments,
 reads 0. A ratio whose denominator is empty while its numerator is not, such as tooling with no
 product, has no reading; the run then publishes no `score`, only `partial_score`, rather than
@@ -104,6 +133,19 @@ docs_exclude = ["docs/adr/**", "**/CHANGELOG.md"]
 [thresholds]
 large_file_lines = 1000
 hotspot_commits = 30  # a hotspot also needs hotspot_ccn (500) summed complexity
+
+[ci]
+workflow = "ci.yml"   # turns ci_minutes on
+
+[flake]
+system = "aarch64-darwin"   # default x86_64-linux
+
+[orphans]
+python = ["scripts"]                     # vulture's paths, each read where the commit has it; empty, the default, skips it
+python_exclude = ["scripts/partial.py"]  # vulture's --exclude patterns
+scripts = ["scripts/**/*.{py,js,sh}"]    # the default
+scripts_exclude = ["**/lib/**"]          # the default
+references = [".github/**", "nix/**", "scripts/**", "flake.nix", "**/*.md"]  # the default
 
 [metrics.doc_words]
 red = 900000          # move a band
@@ -135,11 +177,14 @@ Paths are globs: `*` stays inside one directory and `**` crosses them. An unknow
 override naming no metric is refused, so a typo cannot fall back to a default. So are a band
 whose ends are not finite numbers a finite nonzero distance apart, a weight above 1,000,
 `history_days` outside 1 to 3,650, `window_lines` outside 1 to 200, a token-clone exclusion that
-is not one `.rs` or `.py` file inside the token-clone scope or that gives no reason, and a
-configuration file that is not UTF-8 or is over 1 MiB. An exclusion still counts toward the
-inventory's file and byte bounds. The file in the commit is read before the tree, so its
-`max_tree_bytes` (default 1 GiB) bounds the tree read. Changing a band,
-weight or path set starts a new series; `measure.json` records the configuration it ran under.
+is not one `.rs` or `.py` file inside the token-clone scope or that gives no reason, a
+configuration file that is not UTF-8 or is over 1 MiB, and an outside setting that cannot run: a
+`[flake] system` that is not letters, digits, `_` and `-`, an empty workflow, `ci_minutes`
+enabled with no workflow, a vulture path that leaves the tree, or an exclude pattern holding the
+comma vulture splits on. An exclusion still counts toward the inventory's file and byte bounds.
+The file in the commit is read before the tree, so its `max_tree_bytes` (default 1 GiB) bounds
+the tree read. Changing a band, weight or path set starts a new series; `measure.json` records
+the configuration it ran under.
 
 ## Develop
 

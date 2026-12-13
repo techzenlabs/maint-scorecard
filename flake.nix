@@ -29,6 +29,9 @@
             hash = "sha256-vVnk/GMPiLwnFiRD8IA08u5zS2f85cTcbQTPUnc58f4=";
           };
         });
+        # What the orphans metric runs. nix itself is not carried: flake_checks evaluates with
+        # the nix the caller has, which is the one that can read the caller's store.
+        orphanTools = [pkgs.cargo-machete pkgs.python3Packages.vulture pkgs.just];
         unwrapped = pkgs.rustPlatform.buildRustPackage {
           pname = "maint-scorecard";
           version = "0.1.0";
@@ -40,9 +43,10 @@
               base != "result" && base != ".git" && base != "target";
           };
           cargoLock.lockFile = ./Cargo.lock;
-          # The integration tests build throwaway repositories with git and run
-          # the real lizard over them.
-          nativeCheckInputs = [pkgs.gitMinimal lizard];
+          # The integration tests build throwaway repositories with git, run the
+          # real lizard over them, and read orphans with the real cargo-machete,
+          # vulture and just. gh and nix are faked in the tests.
+          nativeCheckInputs = [pkgs.gitMinimal lizard] ++ orphanTools;
           doCheck = true;
           meta = {
             description = "Advisory maintainability scorecard for a git repository";
@@ -50,15 +54,19 @@
             license = with pkgs.lib.licenses; [mit asl20];
           };
         };
-        # The tool reads a repository through git and complexity through
-        # lizard, so the package carries both rather than trusting PATH.
+        # The tool reads a repository through git, complexity through lizard,
+        # and the optional readings run the tools above, so the package carries
+        # them rather than trusting whatever is on PATH. gh goes last on PATH
+        # instead: a gh the caller already has knows which account can read the
+        # repository, and one carried here would shadow it.
         maint-scorecard = pkgs.symlinkJoin {
           name = "maint-scorecard";
           paths = [unwrapped];
           nativeBuildInputs = [pkgs.makeWrapper];
           postBuild = ''
             wrapProgram $out/bin/maint-scorecard \
-              --prefix PATH : ${pkgs.lib.makeBinPath [pkgs.gitMinimal lizard]}
+              --prefix PATH : ${pkgs.lib.makeBinPath ([pkgs.gitMinimal lizard] ++ orphanTools)} \
+              --suffix PATH : ${pkgs.lib.makeBinPath [pkgs.gh]}
           '';
           inherit (unwrapped) meta;
         };
@@ -78,17 +86,20 @@
         packages.default = maint-scorecard;
 
         devShells.default = pkgs.mkShell {
-          packages = [
-            pkgs.cargo
-            pkgs.rustc
-            pkgs.rustfmt
-            pkgs.clippy
-            pkgs.rust-analyzer
-            pkgs.gitMinimal
-            lizard
-            pkgs.just
-            pkgs.alejandra
-          ];
+          # No gh here for the same reason: the tests fake it, and the caller's
+          # own gh is the one that is signed in to the right account.
+          packages =
+            [
+              pkgs.cargo
+              pkgs.rustc
+              pkgs.rustfmt
+              pkgs.clippy
+              pkgs.rust-analyzer
+              pkgs.gitMinimal
+              lizard
+              pkgs.alejandra
+            ]
+            ++ orphanTools;
         };
 
         checks = {

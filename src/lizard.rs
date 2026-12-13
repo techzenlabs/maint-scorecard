@@ -216,7 +216,7 @@ fn analyse(dir: &Path, files: &[&str], limits: Limits) -> Result<Vec<Function>, 
 pub fn malformed(detail: &str) -> Refusal {
     Refusal::ToolOutput {
         program: PROGRAM,
-        detail: detail.to_owned(),
+        detail: format!("printed {detail}"),
     }
 }
 

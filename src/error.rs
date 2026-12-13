@@ -40,7 +40,9 @@ pub enum Refusal {
         source: io::Error,
     },
 
-    #[error("{program} printed {detail}")]
+    /// A tool's output this tool cannot read, or an exit status its output contradicts. The
+    /// detail starts with what the tool did, such as `printed` or `exited`.
+    #[error("{program} {detail}")]
     ToolOutput {
         program: &'static str,
         detail: String,

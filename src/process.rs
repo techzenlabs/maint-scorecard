@@ -138,6 +138,12 @@ pub fn run_ok<S: AsRef<OsStr>>(
     }
 }
 
+/// Whether `error` is a program that could not start because it is not installed: the one
+/// failure an optional reading treats as no reading rather than a refusal.
+pub fn is_absent(error: &Refusal) -> bool {
+    matches!(error, Refusal::Spawn { source, .. } if source.kind() == std::io::ErrorKind::NotFound)
+}
+
 type Capture = Option<JoinHandle<std::io::Result<Vec<u8>>>>;
 
 fn capture<R: Read + Send + 'static>(pipe: Option<R>, limit: u64) -> Capture {
@@ -221,7 +227,7 @@ fn describe<S: AsRef<OsStr>>(args: &[S]) -> String {
         .join(" ")
 }
 
-fn tail(text: &str, keep: usize) -> String {
+pub fn tail(text: &str, keep: usize) -> String {
     let start = text
         .char_indices()
         .rev()
