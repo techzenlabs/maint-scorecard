@@ -303,3 +303,14 @@ fn flake_checks_and_ci_minutes_are_on_only_where_they_can_be_read() {
     });
     assert_eq!(on, Ok((true, false)));
 }
+
+#[test]
+fn deserializing_directly_checks_the_outside_settings() {
+    let text = "[ci]\nworkflow = \"\"\n";
+    let got = toml::from_str::<Config>(text).map(|_| ());
+    assert!(
+        got.as_ref()
+            .is_err_and(|e| e.to_string().contains("ci.workflow is empty")),
+        "{got:?}"
+    );
+}
