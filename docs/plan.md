@@ -131,6 +131,27 @@ repository, with that repository's paths in a configuration file instead of in t
   documents, configuration and deleted files too; taking candidates from it let a zero
   `hotspot_ccn` count them. With candidates from the tree's code files, every threshold has a
   meaning at zero, so neither hotspot threshold is refused there.
+- **A series is a stretch of consecutive runs under one configuration.** The report compares
+  each run's recorded configuration, parsed as TOML, with the run before. A return to an earlier
+  configuration starts a new series rather than rejoining the old one, since a line between them
+  would cross the runs in between; the page says which earlier series it matches.
+- **The report's bounds are flags.** A run count and a `measure.json` size cap bound what the
+  report reads. They are not keys in `maint-scorecard.toml`, because that file is recorded in
+  every run and a report setting there would split a series.
+- **The report reads the formats it names.** `READABLE_FORMATS` lists the `measure.json` formats
+  the report reads, and a test fails when it lacks the one `measure` writes, so bumping the
+  format means deciding whether older runs still read.
+- **The pictures are bounded, not the runs.** The treemap draws the 60 largest files as cells
+  of their own and folds the rest of each two-level directory into one cell; the scatter plots
+  at most 300 files by lines times commits. The original folded every file under its large-file
+  threshold, which in a small repository leaves one cell per directory.
+- **The no-fetch check is a test.** The original refused to write a page that would load
+  anything. Here a test parses the page with an HTML5 parser (`scraper`, a dev-dependency) and
+  finds no fetch and no script; the finder is checked against a corpus of pages that fetch and
+  pages that only link.
+- **Contrast is a test over the palette the CSS is built from.** Text pairs: `ink` and `ink2` on
+  `surface` and `raised`, and each treemap label ink `t0` to `t4` on its shade `q0` to `q4`, at
+  4.5:1 or more; the series colour `s1` and `ink` on `surface` at 3:1 or more; in light and dark.
 
 ## Slices
 
@@ -154,8 +175,11 @@ repository, with that repository's paths in a configuration file instead of in t
    `orphans`: cargo-machete's unused crates, vulture at 80% confidence over configured Python
    paths, and `just` recipes and scripts nothing references. A tool that is absent leaves the
    metric unread; a tool that fails refuses.
-5. **The report, #4.** One self-contained HTML page from the stored runs: the score's history, each
-   metric's trend, the largest and busiest files. No fetches, no CDN.
+5. **Done: the report, #4.** `maint-scorecard report` writes one self-contained HTML page from
+   the stored runs: the score's history, each metric's trend on its band, the change since the
+   run before, a treemap and a size-against-churn scatter of the latest run's files, and the
+   largest and busiest files. The LLM grading, suggestions, issues and payoff the original page
+   carried are not ported.
 
 ## Not ported
 

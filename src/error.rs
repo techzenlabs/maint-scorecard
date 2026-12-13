@@ -70,4 +70,7 @@ pub enum Refusal {
 
     #[error("{path}: {source}")]
     Io { path: String, source: io::Error },
+
+    #[error("stored runs {path}: {message}")]
+    Runs { path: String, message: String },
 }

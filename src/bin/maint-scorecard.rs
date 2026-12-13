@@ -1,4 +1,4 @@
-//! `maint-scorecard measure` and `maint-scorecard defaults`.
+//! `maint-scorecard measure`, `maint-scorecard report` and `maint-scorecard defaults`.
 
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -7,6 +7,7 @@ use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
 use maint_scorecard::config::Config;
 use maint_scorecard::measure::{self, Measurement};
+use maint_scorecard::report::{self, Limits};
 
 #[derive(Parser)]
 #[command(
@@ -34,6 +35,21 @@ enum Command {
         /// The directory measure.json is written to.
         #[arg(long)]
         out: PathBuf,
+    },
+    /// Write one self-contained HTML page over the stored runs in RUNS.
+    Report {
+        /// A directory holding one subdirectory per run, each with its measure.json.
+        #[arg(long)]
+        runs: PathBuf,
+        /// The HTML file to write.
+        #[arg(long)]
+        out: PathBuf,
+        /// Refuse a runs directory holding more runs than this.
+        #[arg(long, default_value_t = Limits::default().max_runs, value_parser = clap::value_parser!(u32).range(1..))]
+        max_runs: u32,
+        /// Refuse a measure.json larger than this many bytes.
+        #[arg(long, default_value_t = Limits::default().max_measure_bytes, value_parser = clap::value_parser!(u64).range(1..))]
+        max_measure_bytes: u64,
     },
     /// Print the default configuration, a starting maint-scorecard.toml.
     Defaults,
@@ -64,6 +80,21 @@ fn run(cli: Cli) -> Result<()> {
             std::fs::write(&path, json + "\n")
                 .with_context(|| format!("writing {}", path.display()))?;
             print!("{}", summary(&value));
+            Ok(())
+        }
+        Command::Report {
+            runs,
+            out,
+            max_runs,
+            max_measure_bytes,
+        } => {
+            let limits = Limits {
+                max_runs,
+                max_measure_bytes,
+            };
+            let page = report::report(&runs, limits)?;
+            std::fs::write(&out, page).with_context(|| format!("writing {}", out.display()))?;
+            println!("wrote {}", out.display());
             Ok(())
         }
         Command::Defaults => {

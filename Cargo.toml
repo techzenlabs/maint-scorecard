@@ -41,3 +41,6 @@ expect_used = "deny"
 panic = "deny"
 todo = "deny"
 unimplemented = "deny"
+
+[dev-dependencies]
+scraper = "0.29"
