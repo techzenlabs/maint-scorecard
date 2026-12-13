@@ -161,7 +161,9 @@ fn a_token_clone_exclusion_names_one_file_in_the_scope() {
             "[token_clones.exclusions]\n\"{path}\" = \"why\"\n"
         ));
         assert!(
-            got.contains(&format!("{path} is not one file inside token_clones.scope")),
+            got.contains(&format!(
+                "{path} is not one .rs or .py file inside token_clones.scope"
+            )),
             "{path}: {got}"
         );
     }
@@ -169,6 +171,25 @@ fn a_token_clone_exclusion_names_one_file_in_the_scope() {
         refusal("[token_clones.exclusions]\n\"src/a.rs\" = \"why\"\n"),
         "accepted"
     );
+}
+
+/// The share's whole is the scope's Rust and Python files only, so an exclusion of any other
+/// file, even one a broad scope matches, would count lines the whole never holds.
+#[test]
+fn a_token_clone_exclusion_is_a_rust_or_python_file_even_in_a_broad_scope() {
+    let broad = "[token_clones]\nscope = [\"src/**\"]\n[token_clones.exclusions]\n";
+    let got = refusal(&format!("{broad}\"src/data.json\" = \"generated data\"\n"));
+    assert!(
+        got.contains("src/data.json is not one .rs or .py file inside token_clones.scope"),
+        "{got}"
+    );
+    for path in ["src/a.rs", "src/a.py"] {
+        assert_eq!(
+            refusal(&format!("{broad}\"{path}\" = \"why\"\n")),
+            "accepted",
+            "{path}"
+        );
+    }
 }
 
 #[test]

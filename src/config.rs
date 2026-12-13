@@ -218,8 +218,9 @@ pub struct TokenClones {
     /// Python `def` and `class` names whose bodies are test code. Rust test code is what
     /// `#[cfg(test)]` or a test attribute marks.
     pub fixture_names: PathSet,
-    /// Files the inventory does not read, each with the reason. Every line of one the tree
-    /// holds counts as copied, so an exclusion never improves the reading.
+    /// Files the inventory does not read, each with the reason: one `.rs` or `.py` file inside
+    /// `scope` apiece. Every line of one the tree holds counts as copied, so an exclusion never
+    /// improves the reading.
     pub exclusions: BTreeMap<String, String>,
 }
 
@@ -263,9 +264,14 @@ impl TokenClones {
         for (path, reason) in &self.exclusions {
             let single = !path.contains(['*', '?', '[', '{', '\\'])
                 && path.split('/').all(|part| !matches!(part, "" | "." | ".."));
-            if !single || !self.scope.is_match(path) {
+            // The share's whole is only the scope's Rust and Python files, so an exclusion of any
+            // other file would add lines to the part that are never in the whole.
+            let source = crate::readings::has_extension(path, "rs")
+                || crate::readings::has_extension(path, "py");
+            if !single || !source || !self.scope.is_match(path) {
                 return Err(format!(
-                    "token_clones.exclusions: {path} is not one file inside token_clones.scope"
+                    "token_clones.exclusions: {path} is not one .rs or .py file inside \
+                     token_clones.scope"
                 ));
             }
             if reason.trim().is_empty() {
@@ -401,7 +407,7 @@ impl Config {
     /// Refuses TOML that does not parse, an unknown key, an invalid glob, an override naming no
     /// metric, a band with no finite nonzero width, a weight above [`MAX_WEIGHT`], a threshold
     /// outside its range, token-clone settings outside their bounds, and a token-clone exclusion
-    /// that is not one file inside the scope or that gives no reason.
+    /// that is not one `.rs` or `.py` file inside the scope or that gives no reason.
     pub fn parse(text: &str, origin: &str) -> Result<Self, Refusal> {
         toml::from_str(text).map_err(|error| Refusal::Config {
             origin: origin.to_owned(),

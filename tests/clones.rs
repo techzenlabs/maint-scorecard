@@ -3,6 +3,7 @@
 use maint_scorecard::clones::{self, Bounds, Source, inventory};
 use maint_scorecard::config::{Config, TokenClones};
 use maint_scorecard::readings::Reading;
+use maint_scorecard::tokens::rust;
 use maint_scorecard::tree::Tree;
 
 /// `count` lines, the `n`th as `line(n)` gives it.
@@ -38,6 +39,7 @@ fn exact_window() -> String {
 
 fn read(files: &[(&str, &str)], config: &Config) -> (Reading, Option<u64>) {
     clones::reading(&Tree::from_texts("0", 0, files), config)
+        .unwrap_or_else(|e| unreachable!("{e}"))
 }
 
 fn value(part: u32, whole: u32) -> Reading {
@@ -220,7 +222,8 @@ fn bounded(bounds: Bounds) -> Result<u64, String> {
             text: &copy,
         },
     ];
-    inventory(&sources, &TokenClones::default(), bounds).map(|found| found.groups)
+    let mut parser = rust::parser().unwrap_or_else(|e| unreachable!("{e}"));
+    inventory(&mut parser, &sources, &TokenClones::default(), bounds).map(|found| found.groups)
 }
 
 #[test]

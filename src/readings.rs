@@ -131,8 +131,8 @@ pub struct Inputs<'a> {
 /// # Errors
 ///
 /// Refuses when a metric's external tool fails: a failed reading is never a zero. The tool-free
-/// metrics never refuse; a source the token-clone inventory cannot read leaves that metric
-/// unread instead.
+/// metrics never refuse, save `token_clones` when the Rust grammar built into this tool does not
+/// load; a source the token-clone inventory cannot read leaves that metric unread instead.
 pub fn read(metric: Metric, inputs: &Inputs<'_>) -> Result<Reading, Refusal> {
     let Inputs {
         tree,
@@ -142,7 +142,7 @@ pub fn read(metric: Metric, inputs: &Inputs<'_>) -> Result<Reading, Refusal> {
         disk: _,
     } = *inputs;
     Ok(match metric {
-        Metric::TokenClones => crate::clones::reading(tree, config).0,
+        Metric::TokenClones => crate::clones::reading(tree, config)?.0,
         Metric::WindowClones => window_clones(tree, config),
         Metric::LargeFiles => large_files(facts, config.thresholds().large_file_lines),
         Metric::IssueCitations => issue_citations(tree, config),

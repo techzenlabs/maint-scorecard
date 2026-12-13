@@ -15,8 +15,10 @@ use std::collections::{HashMap, HashSet, VecDeque};
 
 use blake2::digest::consts::U8;
 use blake2::{Blake2b, Digest};
+use tree_sitter::Parser;
 
 use crate::config::{Config, TokenClones};
+use crate::error::Refusal;
 use crate::readings::Reading;
 use crate::tokens::{self, Unreadable, Word};
 use crate::tree::Tree;
@@ -88,9 +90,25 @@ struct Streams {
 }
 
 /// `token_clones`: the share of in-scope lines inside a clone group's member, with every line
-/// of an excluded file the tree holds counted as copied; and the number of groups.
-#[must_use]
-pub fn reading(tree: &Tree, config: &Config) -> (Reading, Option<u64>) {
+/// of an excluded file the tree holds counted as copied; and the number of groups. A source the
+/// inventory cannot read leaves the reading missing, with the reason.
+///
+/// # Errors
+///
+/// Refuses when the Rust grammar built into this tool does not load.
+pub fn reading(tree: &Tree, config: &Config) -> Result<(Reading, Option<u64>), Refusal> {
+    read_with(tree, config, tokens::rust::parser(), Bounds::default())
+}
+
+/// [`reading`] with the parser and bounds given, so a test can hand it a grammar that failed to
+/// load, or bounds a small tree reaches.
+fn read_with(
+    tree: &Tree,
+    config: &Config,
+    parser: Result<Parser, Refusal>,
+    bounds: Bounds,
+) -> Result<(Reading, Option<u64>), Refusal> {
+    let mut parser = parser?;
     let settings = config.token_clones();
     let files: Vec<&str> = tree
         .files()
@@ -100,15 +118,14 @@ pub fn reading(tree: &Tree, config: &Config) -> (Reading, Option<u64>) {
     let whole = files.iter().map(|p| count(tree.lines(p).count())).sum();
     let sources: Vec<Source<'_>> = files
         .iter()
-        .filter(|p| !settings.exclusions.contains_key(**p))
         .map(|p| Source {
             path: p,
             text: tree.text(p),
         })
         .collect();
-    let found = match inventory(&sources, settings, Bounds::default()) {
+    let found = match inventory(&mut parser, &sources, settings, bounds) {
         Ok(found) => found,
-        Err(reason) => return (Reading::Missing { reason }, None),
+        Err(reason) => return Ok((Reading::Missing { reason }, None)),
     };
     let mut covered: HashSet<(usize, u32)> = HashSet::new();
     for member in &found.members {
@@ -121,7 +138,7 @@ pub fn reading(tree: &Tree, config: &Config) -> (Reading, Option<u64>) {
         .map(|p| count(tree.lines(p).count()))
         .sum();
     let part = count(covered.len()) + excluded;
-    (Reading::share(part, whole, 100.0), Some(found.groups))
+    Ok((Reading::share(part, whole, 100.0), Some(found.groups)))
 }
 
 fn count(n: usize) -> u64 {
@@ -139,7 +156,8 @@ fn language(path: &str) -> Option<bool> {
     }
 }
 
-/// The clone groups among `sources`.
+/// The clone groups among `sources`, read with `parser`. A source named in
+/// `settings.exclusions` counts toward the files and bytes bounds but is not read.
 ///
 /// # Errors
 ///
@@ -147,12 +165,13 @@ fn language(path: &str) -> Option<bool> {
 /// `vendor`, `vendored` or `generated`, one with a generated-code header, one that does not
 /// tokenize, or more tokens, groups or members than `bounds` allows.
 pub fn inventory(
+    parser: &mut Parser,
     sources: &[Source<'_>],
     settings: &TokenClones,
     bounds: Bounds,
 ) -> Result<Inventory, String> {
     check_sizes(sources, bounds)?;
-    let streams = streams(sources, settings, bounds)?;
+    let streams = streams(parser, sources, settings, bounds)?;
     let codes = codes(&streams.vocabulary);
     groups(&streams.runs, settings, &codes, bounds)
 }
@@ -240,16 +259,19 @@ fn check_sizes(sources: &[Source<'_>], bounds: Bounds) -> Result<(), String> {
 
 /// Every source's words, split into streams where production code turns to test code or back.
 fn streams(
+    parser: &mut Parser,
     sources: &[Source<'_>],
     settings: &TokenClones,
     bounds: Bounds,
 ) -> Result<Streams, String> {
-    let mut parser = tokens::rust::parser()?;
     let mut out = Streams::default();
     for (index, source) in sources.iter().enumerate() {
         let Some(rust) = language(source.path) else {
             continue;
         };
+        if settings.exclusions.contains_key(source.path) {
+            continue;
+        }
         if source
             .path
             .split('/')
@@ -262,7 +284,7 @@ fn streams(
             ));
         }
         let words = if rust {
-            tokens::rust::words(&mut parser, source.text)
+            tokens::rust::words(parser, source.text)
         } else {
             tokens::python_words(source.text, &settings.fixture_names)
         };
@@ -391,8 +413,64 @@ fn anchors(streams: &[Stream], settings: &TokenClones, codes: &[u64]) -> HashSet
 
 #[cfg(test)]
 mod tests {
-    use super::{Bounds, Stream, groups};
-    use crate::config::TokenClones;
+    use super::{Bounds, Stream, groups, read_with};
+    use crate::config::{Config, TokenClones};
+    use crate::error::Refusal;
+    use crate::readings::Reading;
+    use crate::tree::Tree;
+
+    /// A grammar that does not load is this tool's defect: the run refuses, rather than the
+    /// metric reading as missing as though the repository were unreadable.
+    #[test]
+    fn a_grammar_that_does_not_load_refuses() {
+        let tree = Tree::from_texts("0", 0, &[("src/a.rs", "fn a() {}\n")]);
+        let broken = Err(Refusal::Grammar {
+            language: "Rust",
+            detail: "version 0".to_owned(),
+        });
+        let got = read_with(&tree, &Config::default(), broken, Bounds::default());
+        assert!(
+            matches!(got, Err(Refusal::Grammar { .. })),
+            "not refused: {got:?}"
+        );
+    }
+
+    /// An excluded file is not read, but it is still one of the files and bytes the bounds
+    /// count, as in the original: an inventory past a bound only because of one is incomplete.
+    #[test]
+    fn an_excluded_file_counts_toward_the_bounds() {
+        let tree = Tree::from_texts(
+            "0",
+            0,
+            &[("src/a.rs", "fn a() {}\n"), ("src/gen.rs", "not rust {{\n")],
+        );
+        let config = Config::parse(
+            "[token_clones.exclusions]\n\"src/gen.rs\" = \"generated\"\n",
+            "test",
+        )
+        .unwrap_or_else(|e| unreachable!("{e}"));
+        let read = |bounds: Bounds| {
+            let parser = crate::tokens::rust::parser();
+            read_with(&tree, &config, parser, bounds).map(|(reading, _)| reading)
+        };
+        let at = Bounds {
+            files: 2,
+            bytes: 22,
+            ..Bounds::default()
+        };
+        assert!(
+            matches!(read(at), Ok(Reading::Value { .. })),
+            "{:?}",
+            read(at)
+        );
+        for past in [Bounds { files: 1, ..at }, Bounds { bytes: 21, ..at }] {
+            let got = read(past);
+            assert!(
+                matches!(&got, Ok(Reading::Missing { reason }) if reason.contains("incomplete")),
+                "{past:?}: {got:?}"
+            );
+        }
+    }
 
     fn run(source: usize, words: Vec<u32>) -> Stream {
         let lines = (1..).take(words.len()).collect();

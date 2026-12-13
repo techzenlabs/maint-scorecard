@@ -208,7 +208,7 @@ fn rows(inputs: &Inputs<'_>) -> Result<(Vec<Row>, Option<u64>), Refusal> {
     let mut groups = None;
     for metric in Metric::ALL.into_iter().filter(|m| config.enabled(*m)) {
         let reading = if metric == Metric::TokenClones {
-            let (reading, found) = clones::reading(inputs.tree, config);
+            let (reading, found) = clones::reading(inputs.tree, config)?;
             groups = found;
             reading
         } else {

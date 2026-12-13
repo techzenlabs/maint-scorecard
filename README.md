@@ -112,8 +112,9 @@ Paths are globs: `*` stays inside one directory and `**` crosses them. An unknow
 override naming no metric is refused, so a typo cannot fall back to a default. So are a band
 whose ends are not finite numbers a finite nonzero distance apart, a weight above 1,000,
 `history_days` outside 1 to 3,650, `window_lines` outside 1 to 200, a token-clone exclusion that
-is not one file inside the token-clone scope or that gives no reason, and a configuration file
-that is not UTF-8 or is over 1 MiB. The file in the commit is read before the tree, so its
+is not one `.rs` or `.py` file inside the token-clone scope or that gives no reason, and a
+configuration file that is not UTF-8 or is over 1 MiB. An exclusion still counts toward the
+inventory's file and byte bounds. The file in the commit is read before the tree, so its
 `max_tree_bytes` (default 1 GiB) bounds the tree read. Changing a band,
 weight or path set starts a new series; `measure.json` records the configuration it ran under.
 

@@ -9,6 +9,7 @@
 use tree_sitter::{Node, Parser};
 
 use super::{Unreadable, Word, generated_header};
+use crate::error::Refusal;
 
 const COMMENTS: [&str; 2] = ["line_comment", "block_comment"];
 /// The items whose attributes can mark everything inside them as test code.
@@ -18,12 +19,16 @@ const OWNERS: [&str; 4] = ["function_item", "mod_item", "impl_item", "trait_item
 ///
 /// # Errors
 ///
-/// Refuses a grammar the tree-sitter library cannot load, which a mismatched build would be.
-pub fn parser() -> Result<Parser, String> {
+/// Refuses a grammar the tree-sitter library cannot load, which a mismatched build would be:
+/// a defect in this tool, not a property of the repository it reads.
+pub fn parser() -> Result<Parser, Refusal> {
     let mut parser = Parser::new();
     parser
         .set_language(&tree_sitter_rust::LANGUAGE.into())
-        .map_err(|error| format!("the Rust grammar does not load: {error}"))?;
+        .map_err(|error| Refusal::Grammar {
+            language: "Rust",
+            detail: error.to_string(),
+        })?;
     Ok(parser)
 }
 
