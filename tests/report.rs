@@ -348,8 +348,8 @@ fn metrics_are_read_by_id_in_their_origin_order_known_or_not() {
     let runs = Runs::new();
     let mut value = run(1, Some(80.0), CONFIG_A);
     value["metrics"] = json!([
-        {"id": "large_files", "origin": "D4", "value": 1.0, "score": 100.0, "green": 15.0, "red": 70.0, "weight": 6},
-        {"id": "token_clones", "origin": "D1", "value": 3.0, "score": 100.0, "green": 5.0, "red": 25.0, "weight": 6}
+        {"id": "self_test_share", "origin": "D12", "value": 3.0, "score": 100.0, "green": 5.0, "red": 25.0, "weight": 6},
+        {"id": "large_files", "origin": "D4", "value": 1.0, "score": 100.0, "green": 15.0, "red": 70.0, "weight": 6}
     ]);
     runs.add("1", &value);
     let doc = Html::parse_document(&runs.page());
@@ -357,7 +357,7 @@ fn metrics_are_read_by_id_in_their_origin_order_known_or_not() {
         .iter()
         .map(|c| c.text().collect())
         .collect();
-    assert_eq!(captions, ["token_clones", "large_files"]);
+    assert_eq!(captions, ["large_files", "self_test_share"]);
     let text: String = doc.root_element().text().collect();
     assert!(text.contains("not a metric this build knows"));
     assert!(text.contains("% of nonblank sized-file lines"));
