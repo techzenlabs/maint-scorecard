@@ -10,6 +10,7 @@ pub mod disk;
 pub mod error;
 mod git;
 pub mod history;
+pub mod lizard;
 pub mod measure;
 pub mod metric;
 mod process;

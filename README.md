@@ -35,7 +35,9 @@ another repository.
 |---|---|---|---|---|
 | `token_clones` | % of in-scope Rust and Python lines inside a copy of 120 tokens or more, exact token for token | 1 / 6 | 8 | code copied instead of shared |
 | `window_clones` | % of lines, per language family (SQL, templates, HCL, CI YAML), inside a whitespace-normalized 10-line window that repeats | 5 / 25 | 5 | copies outside the code |
+| `complex_functions` | % of code function lines (lizard's NLOC) in functions with a cyclomatic complexity above 10 | 10 / 50 | 7 | branching too deep to test or follow |
 | `large_files` | % of nonblank code lines in files over 1,500 nonblank lines | 15 / 70 | 6 | files too big to hold in your head |
+| `hotspots` | code files changed by 50 or more of the last 90 days' commits whose functions sum to a cyclomatic complexity of 500 or more | 0 / 20 | 7 | complexity where the changes are |
 | `issue_citations` | % of code comment lines citing an issue number (`#` and one to five digits, standing alone) | 2 / 20 | 5 | comments narrating history |
 | `config_comments` | comment lines per other nonblank line in build configuration | 0.3 / 2.5 | 4 | configuration buried in prose |
 | `doc_words` | words in current-state documentation | 60k / 400k | 3 | prose nobody can keep true |
@@ -67,6 +69,22 @@ Rust file under a `src/` directory), up to its first `#[cfg(test)]` line, or of 
 that `product_lines` names (by default HTML, CSS, JS, TS and SQL). A commit is product work when
 it touches a product path that is not excluded.
 
+`complex_functions` and `hotspots` read [lizard](https://github.com/terryyin/lizard), run once
+per measurement over the code files of the commit's tree, exported to a temporary directory.
+The export ignores the tree's own `.gitattributes` and the user's global attributes file, so an
+`export-ignore` or `export-subst` there does not change what is measured; an `export-ignore` in
+the repository's `.git/info/attributes` still applies, and a code file it drops leaves both metrics
+with no reading, as does a code path holding a line break or a double quote, which lizard's file
+list and CSV cannot carry, or a code file name that is not valid UTF-8. Only code files can be
+hotspots, however low the thresholds. The package carries lizard 1.24.1 on its `PATH`. Run
+outside the package without lizard installed, both metrics have no reading and the run has no
+`score`; a lizard that fails, or prints output that is not its CSV, refuses the run, and so does
+one that runs past `lizard_timeout_seconds`, counted until its output closes, so a worker it
+leaves holding that output is stopped too. `measure.json` records the version under
+`external_tools.lizard`, the hotspots' paths under `hotspot_files`, and each `files` entry as
+`[path, nonblank lines, commits in the window, summed complexity]`, the fourth element only when
+lizard read the tree.
+
 A metric with nothing to read, such as a share of comment lines in a repository with no comments,
 reads 0. A ratio whose denominator is empty while its numerator is not, such as tooling with no
 product, has no reading; the run then publishes no `score`, only `partial_score`, rather than
@@ -85,6 +103,7 @@ docs_exclude = ["docs/adr/**", "**/CHANGELOG.md"]
 
 [thresholds]
 large_file_lines = 1000
+hotspot_commits = 30  # a hotspot also needs hotspot_ccn (500) summed complexity
 
 [metrics.doc_words]
 red = 900000          # move a band
@@ -107,6 +126,10 @@ fixture_names = ["test_*", "Test*"]  # Python def and class names
 [token_clones.exclusions]
 "src/schema.rs" = "Written by the schema generator; regenerated, never edited."
 ```
+
+The thresholds are `large_file_lines` (1500), `history_days` (90), `window_lines` (10),
+`max_tree_bytes` (1 GiB), `complex_function_ccn` (10), `hotspot_commits` (50), `hotspot_ccn`
+(500) and `lizard_timeout_seconds` (1800). `lizard_timeout_seconds` must be at least 1.
 
 Paths are globs: `*` stays inside one directory and `**` crosses them. An unknown key or an
 override naming no metric is refused, so a typo cannot fall back to a default. So are a band

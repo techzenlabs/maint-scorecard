@@ -8,13 +8,15 @@
 //! without a score rather than a guess.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::time::Duration;
 
 use regex::Regex;
 
-use crate::config::{Config, PathSet, WindowFamily};
+use crate::config::{Config, PathSet, Thresholds, WindowFamily};
 use crate::disk::Disk;
 use crate::error::Refusal;
 use crate::history::History;
+use crate::lizard::{self, Function, Lizard, Outcome};
 use crate::metric::Metric;
 use crate::tree::{Tree, nonblank};
 
@@ -117,13 +119,15 @@ impl Facts {
 }
 
 /// What every reading may read: the tree, its history, the configuration, the facts gathered
-/// once from them, and the commit on disk for a metric that runs an external tool.
+/// once from them, the commit on disk for a metric that runs an external tool, and lizard's
+/// outcome, run by the first metric that reads it.
 pub struct Inputs<'a> {
     pub tree: &'a Tree,
     pub history: &'a History,
     pub config: &'a Config,
     pub facts: &'a Facts,
     pub disk: &'a Disk<'a>,
+    pub lizard: &'a Lizard,
 }
 
 /// The reading of one metric.
@@ -140,11 +144,24 @@ pub fn read(metric: Metric, inputs: &Inputs<'_>) -> Result<Reading, Refusal> {
         config,
         facts,
         disk: _,
+        lizard: _,
     } = *inputs;
     Ok(match metric {
         Metric::TokenClones => crate::clones::reading(tree, config)?.0,
         Metric::WindowClones => window_clones(tree, config),
+        Metric::ComplexFunctions => match functions(inputs)? {
+            Ok(functions) => {
+                complex_functions(functions, config.thresholds().complex_function_ccn)?
+            }
+            Err(missing) => missing,
+        },
         Metric::LargeFiles => large_files(facts, config.thresholds().large_file_lines),
+        Metric::Hotspots => match functions(inputs)? {
+            Ok(functions) => {
+                Reading::count(len(hotspot_files(tree, config, facts, functions).len()))
+            }
+            Err(missing) => missing,
+        },
         Metric::IssueCitations => issue_citations(tree, config),
         Metric::ConfigComments => config_comments(tree, config),
         Metric::DocWords => Reading::count(words(tree, docs(tree, config))),
@@ -157,6 +174,78 @@ pub fn read(metric: Metric, inputs: &Inputs<'_>) -> Result<Reading, Refusal> {
         Metric::ProcessCommits => process_commits(history, config),
         Metric::Suppressions => suppressions(tree, config),
     })
+}
+
+/// lizard's functions over the code files, or the reading a metric has without them.
+fn functions<'a>(inputs: &Inputs<'a>) -> Result<Result<&'a [Function], Reading>, Refusal> {
+    let Inputs {
+        tree,
+        config,
+        disk,
+        lizard,
+        ..
+    } = *inputs;
+    let files: Vec<&str> = select(tree, config, &config.paths().code).collect();
+    // A name git printed as invalid UTF-8 has no path lizard can be given, and its decoded form
+    // can be another file's name, which the export holds, so the export check would pass it.
+    if let Some(path) = files.iter().find(|path| tree.is_lossy(path)) {
+        return Ok(Err(Reading::Missing {
+            reason: format!(
+                "{path:?} is the decoded name of a code file git printed as invalid UTF-8, \
+                 which lizard cannot be given"
+            ),
+        }));
+    }
+    let timeout = Duration::from_secs(config.thresholds().lizard_timeout_seconds);
+    Ok(match lizard.read(disk, &files, timeout)? {
+        Outcome::Read { functions, .. } => Ok(functions),
+        Outcome::Unread { reason } => Err(Reading::Missing {
+            reason: reason.clone(),
+        }),
+    })
+}
+
+/// The share of function lines in functions over `threshold`. lizard's counts are summed as
+/// printed, a negative one included; a sum below zero is output no share can be read from.
+fn complex_functions(functions: &[Function], threshold: u64) -> Result<Reading, Refusal> {
+    let sum = |complex_only: bool| {
+        let lines: i64 = functions
+            .iter()
+            .filter(|f| !complex_only || f.ccn > threshold)
+            .map(|f| f.nloc)
+            .fold(0, i64::saturating_add);
+        u64::try_from(lines)
+            .map_err(|_| lizard::malformed(&format!("function lines summing to {lines}")))
+    };
+    Ok(Reading::share(sum(true)?, sum(false)?, 100.0))
+}
+
+/// The code files the window's commits changed at least `hotspot_commits` times whose functions
+/// sum to a cyclomatic complexity of at least `hotspot_ccn`, sorted. Only the code files lizard
+/// was given are candidates, so neither a zero threshold nor a busy document or deleted file
+/// makes a hotspot of something that is not code in the tree.
+#[must_use]
+pub fn hotspot_files(
+    tree: &Tree,
+    config: &Config,
+    facts: &Facts,
+    functions: &[Function],
+) -> Vec<String> {
+    let Thresholds {
+        hotspot_commits,
+        hotspot_ccn,
+        ..
+    } = *config.thresholds();
+    let ccn = lizard::ccn_by_path(functions);
+    let mut files: Vec<String> = select(tree, config, &config.paths().code)
+        .filter(|&path| {
+            facts.touches.get(path).copied().unwrap_or(0) >= hotspot_commits
+                && ccn.get(path).copied().unwrap_or(0) >= hotspot_ccn
+        })
+        .map(str::to_owned)
+        .collect();
+    files.sort_unstable();
+    files
 }
 
 fn docs<'a>(tree: &'a Tree, config: &'a Config) -> impl Iterator<Item = &'a str> {

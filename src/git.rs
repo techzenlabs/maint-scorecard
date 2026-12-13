@@ -1,5 +1,6 @@
 //! The git calls the tool makes, each with the same deadline and an output cap of its own.
 
+use std::ffi::OsStr;
 use std::path::Path;
 use std::time::Duration;
 
@@ -11,19 +12,19 @@ const TIMEOUT: Duration = Duration::from_secs(300);
 pub const SMALL: u64 = 256 * 1024 * 1024;
 
 /// `git -C repo -c core.quotePath=false ARGS`, refusing a non-zero exit.
-pub fn git(repo: &Path, args: &[&str], max_stdout: u64) -> Result<Done, Refusal> {
+pub fn git<S: AsRef<OsStr>>(repo: &Path, args: &[S], max_stdout: u64) -> Result<Done, Refusal> {
     git_with_input(repo, args, None, max_stdout)
 }
 
 /// [`git`] with bytes fed to its standard input.
-pub fn git_with_input(
+pub fn git_with_input<S: AsRef<OsStr>>(
     repo: &Path,
-    args: &[&str],
+    args: &[S],
     stdin: Option<Vec<u8>>,
     max_stdout: u64,
 ) -> Result<Done, Refusal> {
-    let mut command_line: Vec<&str> = vec!["-c", "core.quotePath=false"];
-    command_line.extend_from_slice(args);
+    let mut command_line: Vec<&OsStr> = vec!["-c".as_ref(), "core.quotePath=false".as_ref()];
+    command_line.extend(args.iter().map(AsRef::as_ref));
     let limits = Limits {
         timeout: TIMEOUT,
         max_stdout,

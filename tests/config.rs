@@ -217,3 +217,28 @@ fn a_token_clone_exclusion_gives_its_reason() {
     let got = refusal("[token_clones.exclusions]\n\"src/a.rs\" = \"  \"\n");
     assert!(got.contains("src/a.rs needs a reason"), "{got}");
 }
+
+#[test]
+fn a_zero_lizard_timeout_is_refused_and_zero_hotspot_thresholds_are_not() {
+    let got = refusal("[thresholds]\nlizard_timeout_seconds = 0\n");
+    assert!(
+        got.contains("thresholds.lizard_timeout_seconds must be at least 1"),
+        "{got}"
+    );
+    assert_eq!(
+        refusal("[thresholds]\nhotspot_commits = 0\nhotspot_ccn = 0\n"),
+        "accepted"
+    );
+}
+
+#[test]
+fn deserializing_directly_checks_the_lizard_timeout() {
+    let text = "[thresholds]\nlizard_timeout_seconds = 0\n";
+    let got = toml::from_str::<Config>(text).map(|_| ());
+    assert!(
+        got.as_ref().is_err_and(|e| e
+            .to_string()
+            .contains("thresholds.lizard_timeout_seconds must be at least 1")),
+        "{got:?}"
+    );
+}

@@ -4,7 +4,9 @@
 //! when the measurement ends. A metric that needs no external tool never causes an export.
 
 use std::cell::OnceCell;
+use std::ffi::{OsStr, OsString};
 use std::io::Cursor;
+use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 
 use tempfile::TempDir;
@@ -89,10 +91,37 @@ fn export(repo: &Path, sha: &str, bound: u64) -> Result<TempDir, Refusal> {
         .prefix("maint-scorecard-")
         .tempdir()
         .map_err(|source| io("a temporary directory", source))?;
-    let archive = git::git(repo, &["archive", "--format=tar", sha], bound)?;
+    // Run in the export's directory, still empty: see `archive_args`.
+    let archive = git::git(dir.path(), &archive_args(repo, sha)?, bound)?;
     // `unpack` refuses an entry whose path would leave the directory.
     tar::Archive::new(Cursor::new(archive.stdout))
         .unpack(dir.path())
         .map_err(|source| io(&dir.path().display().to_string(), source))?;
     Ok(dir)
+}
+
+/// `git archive` of `sha` as the commit holds it. By default archive obeys the archived tree's
+/// own `.gitattributes`, where `export-ignore` drops a file and `export-subst` rewrites one, so
+/// a tool would read a tree other than the one measured. With `--worktree-attributes` it reads
+/// `.gitattributes` from the directory it runs in instead (git 2.56 does so even when
+/// `--work-tree` names another), so it runs in an empty one with the repository named by
+/// `--git-dir`. The user's global attributes file is switched off too. The repository's own
+/// `info/attributes` still applies: what it drops, a reader of the export has to notice.
+fn archive_args(repo: &Path, sha: &str) -> Result<Vec<OsString>, Refusal> {
+    let done = git::git(repo, &["rev-parse", "--absolute-git-dir"], git::SMALL)?;
+    let printed = done.stdout.strip_suffix(b"\n").unwrap_or(&done.stdout);
+    let mut git_dir = OsString::from("--git-dir=");
+    git_dir.push(OsStr::from_bytes(printed));
+    Ok([
+        git_dir.as_os_str(),
+        "-c".as_ref(),
+        "core.attributesFile=/dev/null".as_ref(),
+        "archive".as_ref(),
+        "--worktree-attributes".as_ref(),
+        "--format=tar".as_ref(),
+        sha.as_ref(),
+    ]
+    .into_iter()
+    .map(OsStr::to_owned)
+    .collect())
 }

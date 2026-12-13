@@ -188,6 +188,14 @@ pub struct Thresholds {
     pub window_lines: usize,
     /// The bound on the regular files' total size the tree read accepts.
     pub max_tree_bytes: u64,
+    /// A function whose cyclomatic complexity is above this is complex.
+    pub complex_function_ccn: u64,
+    /// A hotspot was changed by at least this many of the window's commits.
+    pub hotspot_commits: u64,
+    /// A hotspot's functions sum to at least this cyclomatic complexity.
+    pub hotspot_ccn: u64,
+    /// How long lizard may take over the whole tree, in seconds.
+    pub lizard_timeout_seconds: u64,
 }
 
 impl Default for Thresholds {
@@ -197,6 +205,10 @@ impl Default for Thresholds {
             history_days: 90,
             window_lines: 10,
             max_tree_bytes: 1024 * 1024 * 1024,
+            complex_function_ccn: 10,
+            hotspot_commits: 50,
+            hotspot_ccn: 500,
+            lizard_timeout_seconds: 1800,
         }
     }
 }
@@ -389,6 +401,9 @@ impl TryFrom<Written> for Config {
                 thresholds.window_lines
             ));
         }
+        if thresholds.lizard_timeout_seconds == 0 {
+            return Err("thresholds.lizard_timeout_seconds must be at least 1".into());
+        }
         Ok(config)
     }
 }
@@ -406,8 +421,9 @@ impl Config {
     ///
     /// Refuses TOML that does not parse, an unknown key, an invalid glob, an override naming no
     /// metric, a band with no finite nonzero width, a weight above [`MAX_WEIGHT`], a threshold
-    /// outside its range, token-clone settings outside their bounds, and a token-clone exclusion
-    /// that is not one `.rs` or `.py` file inside the scope or that gives no reason.
+    /// outside its range (a zero `lizard_timeout_seconds` among them), token-clone settings outside
+    /// their bounds, and a token-clone exclusion that is not one `.rs` or `.py` file inside the
+    /// scope or that gives no reason.
     pub fn parse(text: &str, origin: &str) -> Result<Self, Refusal> {
         toml::from_str(text).map_err(|error| Refusal::Config {
             origin: origin.to_owned(),

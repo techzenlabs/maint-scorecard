@@ -40,6 +40,12 @@ pub enum Refusal {
         source: io::Error,
     },
 
+    #[error("{program} printed {detail}")]
+    ToolOutput {
+        program: &'static str,
+        detail: String,
+    },
+
     #[error("git {what}: {detail}")]
     GitOutput { what: &'static str, detail: String },
 

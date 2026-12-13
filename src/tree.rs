@@ -3,7 +3,7 @@
 //! Every metric reads REV's tree, never the working tree, so the same REV gives the same numbers
 //! whatever is checked out or uncommitted.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::Path;
 
 use crate::error::Refusal;
@@ -21,6 +21,10 @@ pub struct Tree {
     pub commit_unix: i64,
     /// Every regular file's path, sorted, mapped to its text (invalid UTF-8 replaced).
     texts: BTreeMap<String, String>,
+    /// The paths, as held in `texts`, of files whose name git printed as invalid UTF-8. Decoding
+    /// replaced the invalid bytes, so such a path can be another file's name too, and one of the
+    /// two is then missing from `texts`.
+    lossy: BTreeSet<String>,
     /// The regular files' total size in bytes, as git recorded it.
     bytes: u64,
 }
@@ -65,6 +69,11 @@ impl Tree {
             });
         }
         let blobs = read_blobs(repo, &entries, bytes)?;
+        let lossy = entries
+            .iter()
+            .filter(|entry| entry.lossy)
+            .map(|entry| entry.path.clone())
+            .collect();
         let texts = entries
             .into_iter()
             .map(|entry| {
@@ -77,6 +86,7 @@ impl Tree {
             committed: committed.to_owned(),
             commit_unix,
             texts,
+            lossy,
             bytes,
         })
     }
@@ -93,6 +103,7 @@ impl Tree {
             sha: sha.to_owned(),
             committed: String::new(),
             commit_unix,
+            lossy: BTreeSet::new(),
             texts: files
                 .iter()
                 .map(|(p, t)| ((*p).to_owned(), (*t).to_owned()))
@@ -115,6 +126,12 @@ impl Tree {
     #[must_use]
     pub fn file_count(&self) -> u64 {
         u64::try_from(self.texts.len()).unwrap_or(u64::MAX)
+    }
+
+    /// Whether git printed `path`, or a file whose name decodes to it, as invalid UTF-8.
+    #[must_use]
+    pub fn is_lossy(&self, path: &str) -> bool {
+        self.lossy.contains(path)
     }
 
     #[must_use]
@@ -189,6 +206,12 @@ impl<'a> Iterator for Lines<'a> {
     }
 }
 
+/// Whether `text` holds a character [`lines`] would split at.
+#[must_use]
+pub fn has_line_break(text: &str) -> bool {
+    text.contains(|c| c == '\n' || BREAKS.contains(&c))
+}
+
 /// How many of `lines` hold anything but whitespace.
 pub fn nonblank<'a>(lines: impl Iterator<Item = &'a str>) -> u64 {
     lines
@@ -200,6 +223,8 @@ struct Entry {
     oid: String,
     size: u64,
     path: String,
+    /// Whether git printed the path as invalid UTF-8.
+    lossy: bool,
 }
 
 fn list(repo: &Path, sha: &str) -> Result<Vec<Entry>, Refusal> {
@@ -208,9 +233,14 @@ fn list(repo: &Path, sha: &str) -> Result<Vec<Entry>, Refusal> {
         &["ls-tree", "--full-tree", "-r", "-l", "-z", sha],
         git::SMALL,
     )?;
-    let listing = String::from_utf8_lossy(&done.stdout);
     let mut entries = Vec::new();
-    for record in listing.split('\0').filter(|record| !record.is_empty()) {
+    for raw in done
+        .stdout
+        .split(|&byte| byte == 0)
+        .filter(|raw| !raw.is_empty())
+    {
+        let record = String::from_utf8_lossy(raw);
+        let record = record.as_ref();
         let malformed = || Refusal::GitOutput {
             what: "ls-tree printed",
             detail: record.to_owned(),
@@ -228,6 +258,7 @@ fn list(repo: &Path, sha: &str) -> Result<Vec<Entry>, Refusal> {
             oid: (*oid).to_owned(),
             size,
             path: path.to_owned(),
+            lossy: std::str::from_utf8(raw).is_err(),
         });
     }
     Ok(entries)

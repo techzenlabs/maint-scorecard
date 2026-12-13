@@ -323,6 +323,7 @@ dependencies = [
  "clap",
  "globset",
  "regex",
+ "rustix",
  "serde",
  "serde_json",
  "tar",

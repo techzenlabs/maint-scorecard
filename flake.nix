@@ -15,6 +15,20 @@
       systems = ["x86_64-linux" "aarch64-linux" "x86_64-darwin" "aarch64-darwin"];
 
       perSystem = {pkgs, ...}: let
+        # lizard 1.24.1, not the 1.24.3 nixpkgs carries: 1.24.3 reads JavaScript
+        # differently (it counts a call in a conditional expression as a
+        # function, and stops with an IndexError on some valid files), so the
+        # same tree reads different complexity. 1.24.1 is the version the
+        # original scorecard's stored series was measured with.
+        lizard = pkgs.python3Packages.lizard.overridePythonAttrs (_: rec {
+          version = "1.24.1";
+          src = pkgs.fetchFromGitHub {
+            owner = "terryyin";
+            repo = "lizard";
+            tag = version;
+            hash = "sha256-vVnk/GMPiLwnFiRD8IA08u5zS2f85cTcbQTPUnc58f4=";
+          };
+        });
         unwrapped = pkgs.rustPlatform.buildRustPackage {
           pname = "maint-scorecard";
           version = "0.1.0";
@@ -26,8 +40,9 @@
               base != "result" && base != ".git" && base != "target";
           };
           cargoLock.lockFile = ./Cargo.lock;
-          # The integration tests build throwaway repositories with git.
-          nativeCheckInputs = [pkgs.gitMinimal];
+          # The integration tests build throwaway repositories with git and run
+          # the real lizard over them.
+          nativeCheckInputs = [pkgs.gitMinimal lizard];
           doCheck = true;
           meta = {
             description = "Advisory maintainability scorecard for a git repository";
@@ -35,15 +50,15 @@
             license = with pkgs.lib.licenses; [mit asl20];
           };
         };
-        # The tool reads a repository through git, so the package carries the
-        # git it calls rather than trusting whatever is on PATH.
+        # The tool reads a repository through git and complexity through
+        # lizard, so the package carries both rather than trusting PATH.
         maint-scorecard = pkgs.symlinkJoin {
           name = "maint-scorecard";
           paths = [unwrapped];
           nativeBuildInputs = [pkgs.makeWrapper];
           postBuild = ''
             wrapProgram $out/bin/maint-scorecard \
-              --prefix PATH : ${pkgs.lib.makeBinPath [pkgs.gitMinimal]}
+              --prefix PATH : ${pkgs.lib.makeBinPath [pkgs.gitMinimal lizard]}
           '';
           inherit (unwrapped) meta;
         };
@@ -70,6 +85,7 @@
             pkgs.clippy
             pkgs.rust-analyzer
             pkgs.gitMinimal
+            lizard
             pkgs.just
             pkgs.alejandra
           ];
