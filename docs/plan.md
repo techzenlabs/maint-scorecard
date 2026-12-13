@@ -31,18 +31,18 @@ repository, with that repository's paths in a configuration file instead of in t
    `issue_citations` (D6), `config_comments` (D7), `doc_words` (D8), `agent_file_words` (D9),
    `stale_doc_paths` (D10), `tooling_ratio` (D11), `process_commits` (D14), `suppressions`
    (D17), the score, `measure.json` and the configuration.
-2. **Token clones (D1).** Exact-token winnowing over Rust and Python: 120-token anchors from
+2. **Token clones (D1), #1.** Exact-token winnowing over Rust and Python: 120-token anchors from
    windows of 20 fingerprints, members' lines counted as duplicated. A native tokenizer for
    each language, no Python.
-3. **Complexity and hotspots (D3, D5).** Function NLOC in functions with CCN above 10, and files
+3. **Complexity and hotspots (D3, D5), #2.** Function NLOC in functions with CCN above 10, and files
    with 50 or more commits in the window and a summed CCN of 500 or more. The Python ran
    `lizard`; whether to call it or compute CCN natively for Rust is this slice's first call.
    Either way `measure.json` gains each file's summed CCN.
-4. **Readings that need the outside world, each optional (D13, D15, D16).** Flake check count
+4. **Readings that need the outside world, each optional (D13, D15, D16), #3.** Flake check count
    through `nix eval`, CI wall time through `gh` for a configured workflow, and orphans:
    cargo-machete's unused crates plus `just` recipes nothing references. A tool that is absent
    leaves the metric unread; a tool that fails refuses.
-5. **The report.** One self-contained HTML page from the stored runs: the score's history, each
+5. **The report, #4.** One self-contained HTML page from the stored runs: the score's history, each
    metric's trend, the largest and busiest files. No fetches, no CDN.
 
 ## Not ported
