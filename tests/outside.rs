@@ -466,6 +466,53 @@ fn a_script_is_referenced_by_its_file_name_or_an_import_of_its_stem() {
 }
 
 #[test]
+fn an_import_inside_a_longer_word_is_not_a_reference() {
+    assert!(!script_referenced("scripts/gen.py", "ximport gen\n"));
+    assert!(!script_referenced(
+        "scripts/gen.py",
+        "_from gen import main\n"
+    ));
+    assert!(script_referenced("scripts/gen.py", "(import gen)\n"));
+}
+
+/// The orphan scripts of a repository holding `files`, measured with the real tools.
+fn orphan_scripts_of(files: &[(&str, &str)]) -> serde_json::Value {
+    let mut repo = Repo::new();
+    repo.commit(files);
+    let (output, file, _keep) = measure(repo.path(), &[], None);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    json(&file)["orphan_parts"]["orphans"].clone()
+}
+
+#[test]
+fn a_script_name_does_not_form_across_the_end_of_one_file_and_the_start_of_the_next() {
+    // `zz.md` is the last reference in path order and ends in `a`; the justfile starts with `b`.
+    let orphans = orphan_scripts_of(&[
+        ("justfile", "b:\n    echo b\n"),
+        ("scripts/ab", "echo hi\n"),
+        ("zz.md", "the last word is a"),
+        (
+            "maint-scorecard.toml",
+            "[orphans]\nscripts = [\"scripts/*\"]\n",
+        ),
+    ]);
+    assert_eq!(orphans, serde_json::json!(["recipe b", "scripts/ab"]));
+}
+
+#[test]
+fn a_copy_of_a_scripts_text_in_another_file_still_references_it() {
+    let orphans = orphan_scripts_of(&[
+        ("scripts/gen.py", "import gen\n"),
+        ("docs/a.md", "import gen\n"),
+    ]);
+    assert_eq!(orphans, serde_json::json!([]));
+}
+
+#[test]
 fn a_recipe_record_is_written_as_python_writes_json() {
     let value = serde_json::json!({"b": [1, true, null], "a": "é\t\"\\\u{1f600}~\u{7f}"});
     let mut out = String::new();

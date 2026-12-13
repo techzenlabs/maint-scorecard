@@ -107,12 +107,12 @@ vulture, just and, last on `PATH`, gh; `flake_checks` uses the `nix` already on 
   unused dependencies, when the commit has a root `Cargo.toml`. vulture's findings at 80%
   confidence over the paths in `[orphans] python` that the commit holds, when it holds any. And
   each recipe of a root `justfile` that no other recipe and no file in `[orphans] references`
-  names, plus each script
-  in `[orphans] scripts` whose file name appears nowhere in those files and the justfile once
-  its own text is taken out, and that no `import STEM` or `from STEM` names. A name counts only
-  with no word character or `-` beside it. cargo-machete must exit 1 exactly when it lists a
-  crate and vulture 3 exactly when it reports a finding; an exit that disagrees with the output
-  refuses.
+  names, plus each script in `[orphans] scripts` that no file but its own names: no file in
+  those references and not the justfile, each searched on its own. A script is named by its
+  file name anywhere, or by `import STEM` or `from STEM` standing as words of their own. A
+  recipe is named only with no word character or `-` beside it. cargo-machete must exit 1
+  exactly when it lists a crate and vulture 3 exactly when it reports a finding; an exit that
+  disagrees with the output refuses.
 
 A metric with nothing to read, such as a share of comment lines in a repository with no comments,
 reads 0. A ratio whose denominator is empty while its numerator is not, such as tooling with no

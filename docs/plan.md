@@ -73,10 +73,15 @@ repository, with that repository's paths in a configuration file instead of in t
 - **`ci_minutes`' numerator is the run count.** The original stored the median itself as the
   numerator, as it did for every count; a numerator here is an integer, and how many runs the
   median stands on is the number worth keeping beside it. The value matches.
-- **Orphans match the original's text search, quirks included.** Recipe records are searched as
-  Python's `json.dumps` writes them, so an escaped character borders a name the same way.
-  One deliberate difference: a script's stem is escaped before it goes into the import pattern,
-  where the original let a `.` in a stem match any character.
+- **Recipes are searched as the original searched them; scripts are not.** Recipe records are
+  searched as Python's `json.dumps` writes them, so an escaped character borders a name the same
+  way. The original joined the references and the justfile with no separator, so a script name
+  could form across the end of one file and the start of the next. It took a script's own text
+  out with a global replace, which also took the same text, and any reference in it, out of
+  every other file. Here each file is searched on its own, and a script's own file is skipped by
+  its path. The original's import pattern matched `import STEM` inside a longer word and let a
+  `.` in a stem match any character; here the pattern needs a word boundary in front and the
+  stem is escaped. At the parity commit the orphan parts are the same either way.
 - **gh is the caller's.** The dev shell does not carry gh and the package puts its own last on
   `PATH`: a gh already on `PATH` knows which account can read the repository, and one carried
   here signed in to the active account answered 404 for a private repository the caller's could

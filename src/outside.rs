@@ -6,7 +6,6 @@
 //! is `nix eval`: an evaluation that exits nonzero or prints no count is no reading, since a flake
 //! that does not evaluate at an old commit is a fact about that commit, not about the measurement.
 
-use std::borrow::Cow;
 use std::ffi::OsStr;
 use std::path::Path;
 use std::time::Duration;
@@ -379,10 +378,7 @@ fn orphan_parts(inputs: &Inputs<'_>) -> Result<Result<OrphanParts, String>, Refu
             parts.orphans = orphan_recipes(&recipes, &corpus);
         }
     }
-    let justfile_text = justfile.map_or("", |name| tree.text(name));
-    parts
-        .orphans
-        .extend(orphan_scripts(tree, config, &corpus, justfile_text));
+    parts.orphans.extend(orphan_scripts(tree, config, justfile));
     Ok(Ok(parts))
 }
 
@@ -516,38 +512,40 @@ pub fn orphan_recipes(recipes: &[(String, String)], corpus: &str) -> Vec<String>
         .collect()
 }
 
-/// The configured scripts whose file name appears nowhere in the references and the justfile
-/// once the script's own text is taken out, and that nothing imports by stem.
-fn orphan_scripts(tree: &Tree, config: &Config, corpus: &str, justfile: &str) -> Vec<String> {
+/// The configured scripts that no file but their own names: no file in the references and not
+/// the justfile. Each file is searched on its own, so no name forms across the end of one file
+/// and the start of the next, and a script's own text is skipped by its path, so a copy of that
+/// text in another file still counts there.
+fn orphan_scripts(tree: &Tree, config: &Config, justfile: Option<&str>) -> Vec<String> {
     let settings = config.orphans();
-    let everything = format!("{corpus}{justfile}");
+    let referrers: Vec<&str> = tree
+        .files()
+        .filter(|path| settings.references.is_match(path))
+        .chain(justfile)
+        .collect();
     select(tree, config, &settings.scripts)
         .filter(|path| !settings.scripts_exclude.is_match(path))
         .filter(|path| {
-            let own = tree.text(path);
-            let rest = if own.is_empty() {
-                Cow::Borrowed(everything.as_str())
-            } else {
-                Cow::Owned(everything.replace(own, ""))
-            };
-            !script_referenced(path, &rest)
+            !referrers
+                .iter()
+                .any(|other| other != path && script_referenced(path, tree.text(other)))
         })
         .map(str::to_owned)
         .collect()
 }
 
-/// Whether `rest` names the script at `path`: its file name anywhere, or `import STEM` or
-/// `from STEM` ending at a word boundary.
+/// Whether `text` names the script at `path`: its file name anywhere, or `import STEM` or
+/// `from STEM` standing as words of their own.
 #[must_use]
-pub fn script_referenced(path: &str, rest: &str) -> bool {
+pub fn script_referenced(path: &str, text: &str) -> bool {
     let file = Path::new(path);
     let name = file.file_name().and_then(|n| n.to_str()).unwrap_or(path);
     let stem = file.file_stem().and_then(|n| n.to_str()).unwrap_or(name);
-    if rest.contains(name) {
+    if text.contains(name) {
         return true;
     }
-    Regex::new(&format!(r"(?:import|from) {}\b", regex::escape(stem)))
-        .is_ok_and(|imported| imported.is_match(rest))
+    Regex::new(&format!(r"\b(?:import|from) {}\b", regex::escape(stem)))
+        .is_ok_and(|imported| imported.is_match(text))
 }
 
 /// Whether `name` appears in `text` with no word character or `-` on either side.
