@@ -13,6 +13,7 @@ path = "src/bin/maint-scorecard.rs"
 
 [dependencies]
 anyhow = "1"
+blake2 = "0.10"
 clap = { version = "4", features = ["derive"] }
 globset = "0.4"
 regex = "1"
@@ -22,6 +23,8 @@ tar = "0.4"
 tempfile = "3"
 thiserror = "2"
 toml = "1"
+tree-sitter = "0.25"
+tree-sitter-rust = "=0.24.0"
 
 [profile.release]
 overflow-checks = true

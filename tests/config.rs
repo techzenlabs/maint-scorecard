@@ -118,3 +118,61 @@ fn deserializing_directly_runs_the_same_checks() {
 fn an_invalid_glob_is_refused() {
     assert!(refusal("[paths]\nproduct = [\"src/[\"]\n").contains("maint-scorecard.toml"));
 }
+
+#[test]
+fn token_clone_settings_outside_their_bounds_are_refused() {
+    for (text, said) in [
+        (
+            "tokens = 39",
+            "token_clones.tokens must be in 40..=500, not 39",
+        ),
+        (
+            "tokens = 501",
+            "token_clones.tokens must be in 40..=500, not 501",
+        ),
+        (
+            "window = 0",
+            "token_clones.window must be in 1..=100, not 0",
+        ),
+        (
+            "window = 101",
+            "token_clones.window must be in 1..=100, not 101",
+        ),
+    ] {
+        let got = refusal(&format!("[token_clones]\n{text}\n"));
+        assert!(got.contains(said), "{text}: {got}");
+    }
+    assert_eq!(
+        refusal("[token_clones]\ntokens = 40\nwindow = 100\n"),
+        "accepted"
+    );
+}
+
+#[test]
+fn a_token_clone_exclusion_names_one_file_in_the_scope() {
+    for path in [
+        "src/*.rs",
+        "src/../a.rs",
+        "src//a.rs",
+        "src/{a,b}.rs",
+        "src/a.js",
+    ] {
+        let got = refusal(&format!(
+            "[token_clones.exclusions]\n\"{path}\" = \"why\"\n"
+        ));
+        assert!(
+            got.contains(&format!("{path} is not one file inside token_clones.scope")),
+            "{path}: {got}"
+        );
+    }
+    assert_eq!(
+        refusal("[token_clones.exclusions]\n\"src/a.rs\" = \"why\"\n"),
+        "accepted"
+    );
+}
+
+#[test]
+fn a_token_clone_exclusion_gives_its_reason() {
+    let got = refusal("[token_clones.exclusions]\n\"src/a.rs\" = \"  \"\n");
+    assert!(got.contains("src/a.rs needs a reason"), "{got}");
+}

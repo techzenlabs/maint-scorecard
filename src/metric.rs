@@ -8,6 +8,7 @@ use crate::config::Band;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Metric {
+    TokenClones,
     WindowClones,
     LargeFiles,
     IssueCitations,
@@ -22,7 +23,8 @@ pub enum Metric {
 
 impl Metric {
     /// In the order a measurement reports them.
-    pub const ALL: [Self; 10] = [
+    pub const ALL: [Self; 11] = [
+        Self::TokenClones,
         Self::WindowClones,
         Self::LargeFiles,
         Self::IssueCitations,
@@ -39,6 +41,7 @@ impl Metric {
     #[must_use]
     pub const fn id(self) -> &'static str {
         match self {
+            Self::TokenClones => "token_clones",
             Self::WindowClones => "window_clones",
             Self::LargeFiles => "large_files",
             Self::IssueCitations => "issue_citations",
@@ -62,6 +65,7 @@ impl Metric {
     #[must_use]
     pub const fn origin(self) -> &'static str {
         match self {
+            Self::TokenClones => "D1",
             Self::WindowClones => "D2",
             Self::LargeFiles => "D4",
             Self::IssueCitations => "D6",
@@ -79,6 +83,10 @@ impl Metric {
     #[must_use]
     pub const fn definition(self) -> &'static str {
         match self {
+            Self::TokenClones => {
+                "% of in-scope Rust and Python lines inside a copy at least the configured \
+                 number of tokens long, exact token for token"
+            }
             Self::WindowClones => {
                 "% of lines, per configured language family, inside a whitespace-normalized \
                  window that repeats"
@@ -107,6 +115,7 @@ impl Metric {
     #[must_use]
     pub const fn catches(self) -> &'static str {
         match self {
+            Self::TokenClones => "code copied instead of shared",
             Self::WindowClones => "copies outside the code",
             Self::LargeFiles => "files too big to hold in your head",
             Self::IssueCitations => "comments narrating history",
@@ -123,6 +132,7 @@ impl Metric {
     #[must_use]
     pub const fn default_band(self) -> Band {
         let (green, red, weight) = match self {
+            Self::TokenClones => (1.0, 6.0, 8),
             Self::WindowClones => (5.0, 25.0, 5),
             Self::LargeFiles => (15.0, 70.0, 6),
             Self::IssueCitations => (2.0, 20.0, 5),

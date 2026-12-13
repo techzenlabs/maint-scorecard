@@ -4,6 +4,7 @@
 //! between a green and a red value. It is a measurement to watch over time, not a gate: nothing
 //! here fails a build because a number moved.
 
+pub mod clones;
 pub mod config;
 pub mod disk;
 pub mod error;
@@ -13,6 +14,7 @@ pub mod measure;
 pub mod metric;
 mod process;
 pub mod readings;
+pub mod tokens;
 pub mod tree;
 
 pub use error::Refusal;

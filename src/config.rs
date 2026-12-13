@@ -201,6 +201,81 @@ impl Default for Thresholds {
     }
 }
 
+/// The exact-token clone inventory: which files it reads, how long a copy must be to count, and
+/// which code is test code, compared apart from production code.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct TokenClones {
+    /// The files the inventory reads and whose lines are the share's whole: Rust (`.rs`) and
+    /// Python (`.py`) files, outside `paths.exclude`.
+    pub scope: PathSet,
+    /// How many tokens in a row a copy must share to be found.
+    pub tokens: usize,
+    /// The winnowing window, in fingerprints: an anchor is the least of each run of this many.
+    pub window: usize,
+    /// Files that are test code throughout.
+    pub fixture_paths: PathSet,
+    /// Python `def` and `class` names whose bodies are test code. Rust test code is what
+    /// `#[cfg(test)]` or a test attribute marks.
+    pub fixture_names: PathSet,
+    /// Files the inventory does not read, each with the reason. Every line of one the tree
+    /// holds counts as copied, so an exclusion never improves the reading.
+    pub exclusions: BTreeMap<String, String>,
+}
+
+impl Default for TokenClones {
+    fn default() -> Self {
+        Self {
+            scope: set(&["**/*.rs", "**/*.py"]),
+            tokens: 120,
+            window: 20,
+            fixture_paths: set(&[
+                "**/tests/**",
+                "**/fixtures/**",
+                "**/tests.*",
+                "**/*_tests.*",
+                "**/test_*",
+            ]),
+            fixture_names: set(&["test_*", "Test*"]),
+            exclusions: BTreeMap::new(),
+        }
+    }
+}
+
+impl TokenClones {
+    /// The bounds the original inventory held its settings to.
+    pub const TOKENS: std::ops::RangeInclusive<usize> = 40..=500;
+    pub const WINDOW: std::ops::RangeInclusive<usize> = 1..=100;
+
+    fn check(&self) -> Result<(), String> {
+        for (key, value, range) in [
+            ("tokens", self.tokens, Self::TOKENS),
+            ("window", self.window, Self::WINDOW),
+        ] {
+            if !range.contains(&value) {
+                return Err(format!(
+                    "token_clones.{key} must be in {}..={}, not {value}",
+                    range.start(),
+                    range.end()
+                ));
+            }
+        }
+        for (path, reason) in &self.exclusions {
+            let single = !path.contains(['*', '?', '[', '{', '\\'])
+                && path.split('/').all(|part| !matches!(part, "" | "." | ".."));
+            if !single || !self.scope.is_match(path) {
+                return Err(format!(
+                    "token_clones.exclusions: {path} is not one file inside token_clones.scope"
+                ));
+            }
+            if reason.trim().is_empty() {
+                return Err(format!("token_clones.exclusions: {path} needs a reason"));
+            }
+        }
+        Ok(())
+    }
+}
+
 /// A repository's change to one metric's band, weight, or whether it is measured at all.
 #[derive(Clone, Copy, Debug, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -239,6 +314,7 @@ struct Written {
     paths: Paths,
     thresholds: Thresholds,
     window_families: Vec<WindowFamily>,
+    token_clones: TokenClones,
     /// Keyed by the metric's id, such as `large_files`.
     metrics: BTreeMap<String, Override>,
 }
@@ -249,6 +325,7 @@ impl Default for Written {
             paths: Paths::default(),
             thresholds: Thresholds::default(),
             window_families: default_families(),
+            token_clones: TokenClones::default(),
             metrics: BTreeMap::new(),
         }
     }
@@ -267,6 +344,7 @@ impl TryFrom<Written> for Config {
     type Error = String;
 
     fn try_from(written: Written) -> Result<Self, String> {
+        written.token_clones.check()?;
         if let Some(id) = written
             .metrics
             .keys()
@@ -321,8 +399,9 @@ impl Config {
     /// # Errors
     ///
     /// Refuses TOML that does not parse, an unknown key, an invalid glob, an override naming no
-    /// metric, a band with no finite nonzero width, a weight above [`MAX_WEIGHT`] and a threshold
-    /// outside its range.
+    /// metric, a band with no finite nonzero width, a weight above [`MAX_WEIGHT`], a threshold
+    /// outside its range, token-clone settings outside their bounds, and a token-clone exclusion
+    /// that is not one file inside the scope or that gives no reason.
     pub fn parse(text: &str, origin: &str) -> Result<Self, Refusal> {
         toml::from_str(text).map_err(|error| Refusal::Config {
             origin: origin.to_owned(),
@@ -343,6 +422,11 @@ impl Config {
     #[must_use]
     pub fn window_families(&self) -> &[WindowFamily] {
         &self.written.window_families
+    }
+
+    #[must_use]
+    pub fn token_clones(&self) -> &TokenClones {
+        &self.written.token_clones
     }
 
     #[must_use]

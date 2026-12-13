@@ -4,6 +4,7 @@ use std::path::Path;
 
 use serde::Serialize;
 
+use crate::clones;
 use crate::config::{Band, Config, FILE_NAME};
 use crate::disk::Disk;
 use crate::error::Refusal;
@@ -33,6 +34,9 @@ pub struct Measurement {
     pub metrics: Vec<Row>,
     /// Numbers published beside the score because a ratio can improve while the pile grows.
     pub absolute: Absolute,
+    /// How many exact-token clone groups the `token_clones` reading found; none when that
+    /// metric is disabled or has no reading.
+    pub token_clone_groups: Option<u64>,
     /// Per sized file, `[nonblank lines, commits in the window]`: what a report draws.
     pub files: Vec<(String, u64, u64)>,
     /// The configuration the run measured under, resolved, as TOML.
@@ -140,14 +144,7 @@ pub fn measure_tree(
         facts: &facts,
         disk,
     };
-    let mut rows = Vec::new();
-    for metric in Metric::ALL.into_iter().filter(|m| config.enabled(*m)) {
-        rows.push(row(
-            metric,
-            config.band(metric),
-            readings::read(metric, &inputs)?,
-        ));
-    }
+    let (rows, token_clone_groups) = rows(&inputs)?;
     let measured: Vec<&Row> = rows.iter().filter(|row| row.score.is_some()).collect();
     let weight_measured = measured
         .iter()
@@ -197,9 +194,29 @@ pub fn measure_tree(
         missing,
         metrics: rows,
         absolute: absolute(tree, config),
+        token_clone_groups,
         files,
         config: config.to_toml()?,
     })
+}
+
+/// Every enabled metric's row, in report order, and the token-clone group count when that
+/// metric was read.
+fn rows(inputs: &Inputs<'_>) -> Result<(Vec<Row>, Option<u64>), Refusal> {
+    let config = inputs.config;
+    let mut rows = Vec::new();
+    let mut groups = None;
+    for metric in Metric::ALL.into_iter().filter(|m| config.enabled(*m)) {
+        let reading = if metric == Metric::TokenClones {
+            let (reading, found) = clones::reading(inputs.tree, config);
+            groups = found;
+            reading
+        } else {
+            readings::read(metric, inputs)?
+        };
+        rows.push(row(metric, config.band(metric), reading));
+    }
+    Ok((rows, groups))
 }
 
 fn row(metric: Metric, band: Band, reading: Reading) -> Row {
