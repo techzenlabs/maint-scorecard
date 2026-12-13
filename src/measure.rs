@@ -181,7 +181,11 @@ pub fn measure_tree(
         disk,
         lizard: &lizard,
     };
-    let (rows, token_clone_groups, orphan_parts) = rows(&inputs)?;
+    let Read {
+        rows,
+        token_clone_groups,
+        orphan_parts,
+    } = read(&inputs)?;
     let (weight_measured, weight_enabled, partial_score) = weigh(&rows);
     let missing: Vec<&'static str> = rows
         .iter()
@@ -224,9 +228,17 @@ pub fn measure_tree(
     })
 }
 
-/// Every enabled metric's row, in report order, the token-clone group count when that metric was
-/// read, and what `orphans` was summed from when it was read.
-fn rows(inputs: &Inputs<'_>) -> Result<(Vec<Row>, Option<u64>, Option<OrphanParts>), Refusal> {
+/// Every enabled metric's row, with what two of the readings found beside their rows.
+struct Read {
+    /// In report order.
+    rows: Vec<Row>,
+    /// The token-clone group count, when that metric was read.
+    token_clone_groups: Option<u64>,
+    /// What `orphans` was summed from, when it was read.
+    orphan_parts: Option<OrphanParts>,
+}
+
+fn read(inputs: &Inputs<'_>) -> Result<Read, Refusal> {
     let Inputs { tree, config, .. } = *inputs;
     let mut rows = Vec::new();
     let mut groups = None;
@@ -247,7 +259,11 @@ fn rows(inputs: &Inputs<'_>) -> Result<(Vec<Row>, Option<u64>, Option<OrphanPart
         };
         rows.push(row(metric, config.band(metric), reading));
     }
-    Ok((rows, groups, orphan_parts))
+    Ok(Read {
+        rows,
+        token_clone_groups: groups,
+        orphan_parts,
+    })
 }
 
 /// The measured weight, the enabled weight, and the weighted mean of the measured scores.
