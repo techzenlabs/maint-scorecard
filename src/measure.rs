@@ -1,8 +1,10 @@
 //! One commit's measurement: every enabled metric's reading, its score and the weighted score.
 
+use std::collections::BTreeMap;
 use std::path::Path;
 
-use serde::Serialize;
+use serde::ser::SerializeSeq;
+use serde::{Serialize, Serializer};
 
 use crate::clones;
 use crate::config::{Band, Config, FILE_NAME};
@@ -10,6 +12,7 @@ use crate::disk::Disk;
 use crate::error::Refusal;
 use crate::git;
 use crate::history::History;
+use crate::lizard::{self, Function, Lizard};
 use crate::metric::Metric;
 use crate::readings::{self, Facts, Inputs, Reading};
 use crate::tree::Tree;
@@ -20,6 +23,8 @@ use crate::tree::Tree;
 pub struct Measurement {
     pub format: u32,
     pub tool: Tool,
+    /// Each external program a metric read, by name, with the version it printed.
+    pub external_tools: BTreeMap<&'static str, String>,
     pub rev: String,
     pub committed: String,
     pub history_days: u32,
@@ -37,8 +42,11 @@ pub struct Measurement {
     /// How many exact-token clone groups the `token_clones` reading found; none when that
     /// metric is disabled or has no reading.
     pub token_clone_groups: Option<u64>,
-    /// Per sized file, `[nonblank lines, commits in the window]`: what a report draws.
-    pub files: Vec<(String, u64, u64)>,
+    /// The hotspots' paths, sorted; empty when lizard did not read the tree.
+    pub hotspot_files: Vec<String>,
+    /// Per sized file, `[path, nonblank lines, commits in the window, summed complexity]`: what a
+    /// report draws. The fourth element is there only when lizard read the tree.
+    pub files: Vec<FileFacts>,
     /// The configuration the run measured under, resolved, as TOML.
     pub config: String,
 }
@@ -62,6 +70,29 @@ pub struct Row {
     pub weight: u32,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
+}
+
+/// One sized file's facts, written as an array of three or four elements.
+#[derive(Debug, PartialEq, Eq)]
+pub struct FileFacts {
+    pub path: String,
+    pub lines: u64,
+    pub commits: u64,
+    /// The cyclomatic complexity of the file's functions summed; none when lizard did not run.
+    pub ccn: Option<u64>,
+}
+
+impl Serialize for FileFacts {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let mut seq = serializer.serialize_seq(Some(if self.ccn.is_some() { 4 } else { 3 }))?;
+        seq.serialize_element(&self.path)?;
+        seq.serialize_element(&self.lines)?;
+        seq.serialize_element(&self.commits)?;
+        if let Some(ccn) = self.ccn {
+            seq.serialize_element(&ccn)?;
+        }
+        seq.end()
+    }
 }
 
 #[derive(Debug, Serialize)]
@@ -137,49 +168,34 @@ pub fn measure_tree(
     disk: &Disk<'_>,
 ) -> Result<Measurement, Refusal> {
     let facts = Facts::gather(tree, config, history);
+    let lizard = Lizard::default();
     let inputs = Inputs {
         tree,
         history,
         config,
         facts: &facts,
         disk,
+        lizard: &lizard,
     };
     let (rows, token_clone_groups) = rows(&inputs)?;
-    let measured: Vec<&Row> = rows.iter().filter(|row| row.score.is_some()).collect();
-    let weight_measured = measured
-        .iter()
-        .fold(0_u32, |sum, row| sum.saturating_add(row.weight));
-    let weight_enabled = rows
-        .iter()
-        .fold(0_u32, |sum, row| sum.saturating_add(row.weight));
-    let weighted: f64 = measured
-        .iter()
-        .filter_map(|row| row.score.map(|s| s * f64::from(row.weight)))
-        .sum();
-    let partial_score =
-        (weight_measured > 0).then(|| round(weighted / f64::from(weight_measured), 1));
+    let (weight_measured, weight_enabled, partial_score) = weigh(&rows);
     let missing: Vec<&'static str> = rows
         .iter()
         .filter(|row| row.score.is_none())
         .map(|row| row.id)
         .collect();
-    let files = facts
-        .sizes
-        .iter()
-        .map(|(path, &lines)| {
-            (
-                path.clone(),
-                lines,
-                facts.touches.get(path).copied().unwrap_or(0),
-            )
-        })
-        .collect();
+    let functions = lizard.functions();
     Ok(Measurement {
         format: FORMAT,
         tool: Tool {
             name: env!("CARGO_PKG_NAME"),
             version: env!("CARGO_PKG_VERSION"),
         },
+        external_tools: lizard
+            .version()
+            .map(|version| ("lizard", version.to_owned()))
+            .into_iter()
+            .collect(),
         rev: tree.sha.clone(),
         committed: tree.committed.clone(),
         history_days: history.days,
@@ -195,7 +211,10 @@ pub fn measure_tree(
         metrics: rows,
         absolute: absolute(tree, config),
         token_clone_groups,
-        files,
+        hotspot_files: functions
+            .map(|f| readings::hotspot_files(&facts, f, config.thresholds()))
+            .unwrap_or_default(),
+        files: file_facts(&facts, functions),
         config: config.to_toml()?,
     })
 }
@@ -217,6 +236,41 @@ fn rows(inputs: &Inputs<'_>) -> Result<(Vec<Row>, Option<u64>), Refusal> {
         rows.push(row(metric, config.band(metric), reading));
     }
     Ok((rows, groups))
+}
+
+/// The measured weight, the enabled weight, and the weighted mean of the measured scores.
+fn weigh(rows: &[Row]) -> (u32, u32, Option<f64>) {
+    let measured: Vec<&Row> = rows.iter().filter(|row| row.score.is_some()).collect();
+    let weight_measured = measured
+        .iter()
+        .fold(0_u32, |sum, row| sum.saturating_add(row.weight));
+    let weight_enabled = rows
+        .iter()
+        .fold(0_u32, |sum, row| sum.saturating_add(row.weight));
+    let weighted: f64 = measured
+        .iter()
+        .filter_map(|row| row.score.map(|s| s * f64::from(row.weight)))
+        .sum();
+    let partial_score =
+        (weight_measured > 0).then(|| round(weighted / f64::from(weight_measured), 1));
+    (weight_measured, weight_enabled, partial_score)
+}
+
+/// Each sized file's facts; its summed complexity only when lizard read the tree.
+fn file_facts(facts: &Facts, functions: Option<&[Function]>) -> Vec<FileFacts> {
+    let ccn = functions.map(lizard::ccn_by_path);
+    facts
+        .sizes
+        .iter()
+        .map(|(path, &lines)| FileFacts {
+            path: path.clone(),
+            lines,
+            commits: facts.touches.get(path).copied().unwrap_or(0),
+            ccn: ccn
+                .as_ref()
+                .map(|sums| sums.get(path.as_str()).copied().unwrap_or(0)),
+        })
+        .collect()
 }
 
 fn row(metric: Metric, band: Band, reading: Reading) -> Row {

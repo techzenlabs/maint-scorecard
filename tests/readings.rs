@@ -3,21 +3,24 @@
 use maint_scorecard::config::{Band, Config};
 use maint_scorecard::disk::Disk;
 use maint_scorecard::history::History;
+use maint_scorecard::lizard::Lizard;
 use maint_scorecard::measure::{band_score, measure_tree};
 use maint_scorecard::metric::Metric;
-use maint_scorecard::readings::{Facts, Inputs, Reading, cites_issue, read};
+use maint_scorecard::readings::{Facts, Inputs, Reading, cites_issue, hotspot_files, read};
 use maint_scorecard::tree::{Tree, lines};
 
 fn reading(metric: Metric, files: &[(&str, &str)], history: &History, config: &Config) -> Reading {
     let tree = Tree::from_texts("0", 0, files);
     let facts = Facts::gather(&tree, config, history);
     let disk = Disk::none();
+    let lizard = Lizard::default();
     let inputs = Inputs {
         tree: &tree,
         history,
         config,
         facts: &facts,
         disk: &disk,
+        lizard: &lizard,
     };
     read(metric, &inputs).unwrap_or_else(|e| unreachable!("a tool-free reading refused: {e}"))
 }
@@ -222,12 +225,22 @@ fn a_missing_reading_leaves_no_score_but_a_partial_one() {
     let got = got
         .as_ref()
         .map(|m| (m.score, m.partial_score.is_some(), m.missing.clone()));
-    assert_eq!(got, Ok((None, true, vec!["tooling_ratio"])));
+    // An in-memory tree is not on disk for lizard to read either.
+    assert_eq!(
+        got,
+        Ok((
+            None,
+            true,
+            vec!["complex_functions", "hotspots", "tooling_ratio"]
+        ))
+    );
 }
 
 #[test]
 fn a_disabled_metric_is_neither_read_nor_weighed() {
-    let config = Config::parse("[metrics.tooling_ratio]\nenabled = false\n", "test");
+    let off = "[metrics.tooling_ratio]\nenabled = false\n[metrics.complex_functions]\nenabled = false\n\
+               [metrics.hotspots]\nenabled = false\n";
+    let config = Config::parse(off, "test");
     let tree = Tree::from_texts("0", 0, &[("scripts/x.py", "a = 1\n")]);
     let got =
         config.and_then(|config| measure_tree(&tree, &History::default(), &config, &Disk::none()));
@@ -288,4 +301,36 @@ fn an_excluded_product_path_does_not_make_a_commit_product_work() {
     let config = parsed("[paths]\nexclude = [\"src/gen/**\"]\n");
     let got = reading(Metric::ProcessCommits, &[], &history, &config);
     assert_eq!(got, value(1, Some(2), 50.0));
+}
+
+#[test]
+fn a_hotspot_meets_both_thresholds_and_files_not_in_the_window_are_not_one() {
+    use maint_scorecard::lizard::Function;
+    let function = |path: &str, ccn: u64| Function {
+        nloc: 1,
+        ccn,
+        path: path.to_owned(),
+        name: "f".to_owned(),
+        start: 1,
+    };
+    let functions = [
+        function("src/a.rs", 3),
+        function("src/a.rs", 2),
+        function("src/b.rs", 4),
+        function("src/quiet.rs", 9),
+    ];
+    let history =
+        History::from_commits(90, &[&["src/a.rs", "src/b.rs"], &["src/a.rs", "src/b.rs"]]);
+    let tree = Tree::from_texts("0", 0, &[]);
+    let config = parsed("[thresholds]\nhotspot_commits = 2\nhotspot_ccn = 5\n");
+    let facts = Facts::gather(&tree, &config, &history);
+    assert_eq!(
+        hotspot_files(&facts, &functions, config.thresholds()),
+        ["src/a.rs"]
+    );
+    let config = parsed("[thresholds]\nhotspot_commits = 3\nhotspot_ccn = 5\n");
+    assert_eq!(
+        hotspot_files(&facts, &functions, config.thresholds()),
+        Vec::<String>::new()
+    );
 }

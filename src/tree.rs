@@ -189,6 +189,12 @@ impl<'a> Iterator for Lines<'a> {
     }
 }
 
+/// Whether `text` holds a character [`lines`] would split at.
+#[must_use]
+pub fn has_line_break(text: &str) -> bool {
+    text.contains(|c| c == '\n' || BREAKS.contains(&c))
+}
+
 /// How many of `lines` hold anything but whitespace.
 pub fn nonblank<'a>(lines: impl Iterator<Item = &'a str>) -> u64 {
     lines

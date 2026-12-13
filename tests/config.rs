@@ -217,3 +217,21 @@ fn a_token_clone_exclusion_gives_its_reason() {
     let got = refusal("[token_clones.exclusions]\n\"src/a.rs\" = \"  \"\n");
     assert!(got.contains("src/a.rs needs a reason"), "{got}");
 }
+
+#[test]
+fn a_zero_hotspot_commit_count_or_lizard_timeout_is_refused() {
+    let got = refusal("[thresholds]\nhotspot_commits = 0\n");
+    assert!(
+        got.contains("thresholds.hotspot_commits must be at least 1"),
+        "{got}"
+    );
+    let got = refusal("[thresholds]\nlizard_timeout_seconds = 0\n");
+    assert!(
+        got.contains("thresholds.lizard_timeout_seconds must be at least 1"),
+        "{got}"
+    );
+    assert_eq!(
+        refusal("[thresholds]\nhotspot_commits = 1\nhotspot_ccn = 0\n"),
+        "accepted"
+    );
+}

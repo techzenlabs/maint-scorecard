@@ -62,6 +62,22 @@ repository, with that repository's paths in a configuration file instead of in t
   the start, which an ancestor dated after its child could pass.
 - **The configuration is a checked type.** Deserializing goes through the same checks as
   parsing, and the commit's file is read, strictly as UTF-8, before the tree it bounds.
+- **Complexity comes from lizard, not a native count.** lizard already counts cyclomatic
+  complexity for Rust, Python, JavaScript and TypeScript, and calling it is what reproduces the
+  stored series; a native count would need a parser per language and would start a new series.
+  It runs once per measurement, over the commit's tree exported to disk, and only when an
+  enabled metric reads it.
+- **lizard is pinned to 1.24.1.** nixpkgs carries 1.24.3, which stops with an `IndexError` on a
+  valid JavaScript file in the original repository's tree at the parity commit, and on a small
+  synthetic file reports a call inside a conditional expression as a function and a different
+  complexity for its caller. 1.24.1 is the version the stored series was measured with.
+- **lizard's counts are kept as printed.** 1.24.1 prints an NLOC of -1 for one Python function in
+  the original repository; the Python summed it, and summing it reproduces the stored share
+  exactly. Only a sum below zero, which no share can be read from, refuses.
+- **A file lizard cannot be given leaves no reading.** lizard reads its file list one path per
+  line and skips a listed file it cannot open without a word. A code path holding a line break,
+  or one that is not in the export (git printed it as invalid UTF-8), would read as a file with no
+  functions, so both metrics have no reading instead.
 
 ## Slices
 
@@ -74,10 +90,12 @@ repository, with that repository's paths in a configuration file instead of in t
    and the group count in `measure.json` as `token_clone_groups`. With the original
    repository's paths and exclusions in a configuration file, it reproduced the stored run's
    value, numerator, denominator and group count exactly.
-3. **Complexity and hotspots (D3, D5), #2.** Function NLOC in functions with CCN above 10, and files
-   with 50 or more commits in the window and a summed CCN of 500 or more. The Python ran
-   `lizard`; whether to call it or compute CCN natively for Rust is this slice's first call.
-   Either way `measure.json` gains each file's summed CCN.
+3. **Done: complexity and hotspots (D3, D5), #2.** `complex_functions`, function NLOC in functions
+   with CCN above 10, and `hotspots`, files with 50 or more commits in the window and a summed CCN
+   of 500 or more, all three thresholds configurable. Both read lizard; `measure.json` gains each
+   file's summed CCN, the hotspots' paths and lizard's version. With the original
+   repository's paths in a configuration file, it reproduced the stored run's D3 value, numerator
+   and denominator, the same D5 files, and every sized file's summed CCN exactly.
 4. **Readings that need the outside world, each optional (D13, D15, D16), #3.** Flake check count
    through `nix eval`, CI wall time through `gh` for a configured workflow, and orphans:
    cargo-machete's unused crates plus `just` recipes nothing references. A tool that is absent

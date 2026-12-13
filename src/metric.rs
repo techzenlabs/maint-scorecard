@@ -10,7 +10,9 @@ use crate::config::Band;
 pub enum Metric {
     TokenClones,
     WindowClones,
+    ComplexFunctions,
     LargeFiles,
+    Hotspots,
     IssueCitations,
     ConfigComments,
     DocWords,
@@ -23,10 +25,12 @@ pub enum Metric {
 
 impl Metric {
     /// In the order a measurement reports them.
-    pub const ALL: [Self; 11] = [
+    pub const ALL: [Self; 13] = [
         Self::TokenClones,
         Self::WindowClones,
+        Self::ComplexFunctions,
         Self::LargeFiles,
+        Self::Hotspots,
         Self::IssueCitations,
         Self::ConfigComments,
         Self::DocWords,
@@ -43,7 +47,9 @@ impl Metric {
         match self {
             Self::TokenClones => "token_clones",
             Self::WindowClones => "window_clones",
+            Self::ComplexFunctions => "complex_functions",
             Self::LargeFiles => "large_files",
+            Self::Hotspots => "hotspots",
             Self::IssueCitations => "issue_citations",
             Self::ConfigComments => "config_comments",
             Self::DocWords => "doc_words",
@@ -67,7 +73,9 @@ impl Metric {
         match self {
             Self::TokenClones => "D1",
             Self::WindowClones => "D2",
+            Self::ComplexFunctions => "D3",
             Self::LargeFiles => "D4",
+            Self::Hotspots => "D5",
             Self::IssueCitations => "D6",
             Self::ConfigComments => "D7",
             Self::DocWords => "D8",
@@ -91,8 +99,14 @@ impl Metric {
                 "% of lines, per configured language family, inside a whitespace-normalized \
                  window that repeats"
             }
+            Self::ComplexFunctions => {
+                "% of code function lines (lizard's NLOC) in functions over the complexity threshold"
+            }
             Self::LargeFiles => {
                 "% of nonblank sized-file lines in files over the large-file threshold"
+            }
+            Self::Hotspots => {
+                "code files both changed often in the window and high in summed complexity"
             }
             Self::IssueCitations => {
                 "% of code comment lines citing an issue number (# and one to five digits)"
@@ -117,7 +131,9 @@ impl Metric {
         match self {
             Self::TokenClones => "code copied instead of shared",
             Self::WindowClones => "copies outside the code",
+            Self::ComplexFunctions => "branching too deep to test or follow",
             Self::LargeFiles => "files too big to hold in your head",
+            Self::Hotspots => "complexity where the changes are",
             Self::IssueCitations => "comments narrating history",
             Self::ConfigComments => "configuration buried in prose",
             Self::DocWords => "prose nobody can keep true",
@@ -134,7 +150,9 @@ impl Metric {
         let (green, red, weight) = match self {
             Self::TokenClones => (1.0, 6.0, 8),
             Self::WindowClones => (5.0, 25.0, 5),
+            Self::ComplexFunctions => (10.0, 50.0, 7),
             Self::LargeFiles => (15.0, 70.0, 6),
+            Self::Hotspots => (0.0, 20.0, 7),
             Self::IssueCitations => (2.0, 20.0, 5),
             Self::ConfigComments => (0.3, 2.5, 4),
             Self::DocWords => (60_000.0, 400_000.0, 3),
