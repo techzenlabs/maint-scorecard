@@ -12,8 +12,6 @@ use super::{Unreadable, Word, generated_header};
 use crate::error::Refusal;
 
 const COMMENTS: [&str; 2] = ["line_comment", "block_comment"];
-/// The items whose attributes can mark everything inside them as test code.
-const OWNERS: [&str; 4] = ["function_item", "mod_item", "impl_item", "trait_item"];
 
 /// A tree-sitter parser set to the Rust grammar.
 ///
@@ -66,7 +64,10 @@ pub fn words(parser: &mut Parser, text: &str) -> Result<Vec<Word>, Unreadable> {
             }
             continue;
         }
-        let fixture = inherited || OWNERS.contains(&node.kind()) && marked_test(node, text);
+        // Any item a test attribute marks is test code, whatever its kind: a `#[cfg(test)]`
+        // struct as much as a `#[test]` fn. An attribute is not marked by the one before it, so
+        // stacked attributes stay as the original read them.
+        let fixture = inherited || node.kind() != "attribute_item" && marked_test(node, text);
         if node.child_count() == 0 || node.kind().ends_with("literal") {
             out.push(Word {
                 word: format!("{}\0{source}", node.kind()),

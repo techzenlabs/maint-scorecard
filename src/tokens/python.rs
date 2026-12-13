@@ -513,8 +513,9 @@ impl<'a> Lexer<'a> {
             let end = self.pos;
             self.push(Kind::Newline, end, self.line);
         }
-        // `tokenize` reads a final line with no line break as if it had one.
-        if !self.src.is_empty() && !self.src.ends_with('\n') {
+        // `tokenize` reads a final line with no line break as if it had one. A final carriage
+        // return is a line break, already counted where it ended its line.
+        if !self.src.is_empty() && !self.src.ends_with(['\n', '\r']) {
             self.line += 1;
         }
         while self.indents.pop().is_some() {

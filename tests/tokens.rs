@@ -177,11 +177,15 @@ async fn spawned() {}
 fn plain() {}
 #[derive(Debug)]
 struct NotATest;
+#[cfg(test)]
+struct Fixture { a: u64, b: u64 }
+#[cfg(test)]
+const LIMIT: u8 = 1;
 ";
     let mut parser = rust::parser().unwrap_or_else(|e| unreachable!("{e}"));
     let words = rust::words(&mut parser, text).unwrap_or_else(|e| unreachable!("{e:?}"));
     for word in &words {
-        let in_test = matches!(word.line, 3..=5 | 8 | 11);
+        let in_test = matches!(word.line, 3..=5 | 8 | 11 | 15 | 17);
         assert_eq!(
             word.fixture, in_test,
             "{:?} on line {}",
@@ -261,4 +265,13 @@ fn a_carriage_return_that_ends_the_file_ends_its_line() {
         ending_in_return.last().map(String::as_str),
         Some("NEWLINE \"\" 1")
     );
+}
+
+#[test]
+fn a_final_carriage_return_puts_the_closing_dedent_where_cpython_does() {
+    // CPython 3.14.10 gave `if x:\n    y=1\r` its NEWLINE on line 2 and its DEDENT on line 3,
+    // as for `if x:\n    y=1\n`.
+    let tokens = python("if x:\n    y=1\r");
+    assert_eq!(tokens, python("if x:\n    y=1\n"));
+    assert!(tokens.contains(&"DEDENT \"\" 3".to_owned()), "{tokens:?}");
 }
