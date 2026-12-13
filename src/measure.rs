@@ -5,11 +5,12 @@ use std::path::Path;
 use serde::Serialize;
 
 use crate::config::{Band, Config, FILE_NAME};
+use crate::disk::Disk;
 use crate::error::Refusal;
 use crate::git;
 use crate::history::History;
 use crate::metric::Metric;
-use crate::readings::{self, Facts, Reading};
+use crate::readings::{self, Facts, Inputs, Reading};
 use crate::tree::Tree;
 
 /// The record `measure` writes as `measure.json`. Its `format` changes when a field's meaning
@@ -90,7 +91,7 @@ pub fn measure(repo: &Path, rev: &str, config: Option<&Path>) -> Result<Measurem
     };
     let tree = Tree::read(&root, &sha, config.thresholds().max_tree_bytes)?;
     let history = History::read(&root, &tree, config.thresholds().history_days)?;
-    measure_tree(&tree, &history, &config)
+    measure_tree(&tree, &history, &config, &Disk::new(&root, &tree))
 }
 
 fn load(path: &Path) -> Result<Config, Refusal> {
@@ -119,23 +120,32 @@ fn parse(bytes: Vec<u8>, origin: &str) -> Result<Config, Refusal> {
     Config::parse(&text, origin)
 }
 
-/// Measure an already-read tree and history under `config`.
+/// Measure an already-read tree and history under `config`; `disk` is where the tree came from,
+/// or [`Disk::none`] for a tree built in memory.
 ///
 /// # Errors
 ///
-/// Refuses only when the resolved configuration cannot be recorded as TOML.
+/// Refuses what a metric's reading refuses, and a configuration that cannot be recorded as TOML.
 pub fn measure_tree(
     tree: &Tree,
     history: &History,
     config: &Config,
+    disk: &Disk<'_>,
 ) -> Result<Measurement, Refusal> {
     let facts = Facts::gather(tree, config, history);
+    let inputs = Inputs {
+        tree,
+        history,
+        config,
+        facts: &facts,
+        disk,
+    };
     let mut rows = Vec::new();
     for metric in Metric::ALL.into_iter().filter(|m| config.enabled(*m)) {
         rows.push(row(
             metric,
             config.band(metric),
-            readings::read(metric, tree, config, history, &facts),
+            readings::read(metric, &inputs)?,
         ));
     }
     let measured: Vec<&Row> = rows.iter().filter(|row| row.score.is_some()).collect();

@@ -5,6 +5,7 @@
 //! here fails a build because a number moved.
 
 pub mod config;
+pub mod disk;
 pub mod error;
 mod git;
 pub mod history;
