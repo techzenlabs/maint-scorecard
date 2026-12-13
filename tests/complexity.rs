@@ -6,6 +6,7 @@ use std::ffi::{OsStr, OsString};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use common::{Repo, json, measure, measure_env, metric};
 use tempfile::TempDir;
@@ -208,7 +209,7 @@ fn a_code_path_lizard_cannot_be_given_leaves_no_reading() {
     assert!(
         reason
             .as_str()
-            .is_some_and(|r| r.contains("is in the tree but not in its export")),
+            .is_some_and(|r| r.contains("git printed as invalid UTF-8")),
         "{reason}"
     );
 
@@ -239,6 +240,47 @@ fn a_code_path_lizard_cannot_be_given_leaves_no_reading() {
             .as_str()
             .is_some_and(|r| r.contains("is in the tree but not in its export")),
         "{reason}"
+    );
+}
+
+#[test]
+fn a_code_name_that_is_not_utf8_leaves_no_reading_when_it_decodes_to_another_files_name() {
+    // `src/\xff.rs` decodes to `src/\u{FFFD}.rs`, the name of a file the export holds, so the
+    // export check alone would pass it and lizard would read only the simple file.
+    let mut repo = Repo::new();
+    let invalid = Path::new(OsStr::from_bytes(b"src/\xff.rs"));
+    std::fs::create_dir_all(repo.path().join("src")).unwrap_or_else(|e| unreachable!("{e}"));
+    std::fs::write(repo.path().join(invalid), function("complex", 11))
+        .unwrap_or_else(|e| unreachable!("{e}"));
+    repo.commit(&[("src/\u{FFFD}.rs", &function("simple", 0))]);
+    let got = run(&repo, &config(&repo, ""), None);
+    for id in ["complex_functions", "hotspots"] {
+        let reason = metric(&got, id)["reason"].clone();
+        assert!(
+            reason
+                .as_str()
+                .is_some_and(|r| r.contains("git printed as invalid UTF-8")),
+            "{id}: {reason}"
+        );
+    }
+}
+
+#[test]
+fn a_first_path_that_starts_with_a_byte_order_mark_is_still_read() {
+    // lizard reads its file list as UTF-8 with a byte-order mark when it starts with one, so this
+    // path, listed first, would lose its first character and the file would read as empty.
+    let mut repo = Repo::new();
+    repo.commit(&[("\u{FEFF}a.rs", &function("complex", 11))]);
+    let got = run(&repo, &config(&repo, ""), None);
+    let row = metric(&got, "complex_functions");
+    assert_eq!(
+        (&row["numerator"], &row["denominator"]),
+        (&36.into(), &36.into()),
+        "{row}"
+    );
+    assert_eq!(
+        got["files"][0],
+        serde_json::json!(["\u{FEFF}a.rs", 36, 1, 12])
     );
 }
 
@@ -327,4 +369,58 @@ fn lizard_is_stopped_at_its_deadline_and_its_output_cap() {
         stderr.contains("lizard --csv -t 4 wrote more than"),
         "{stderr}"
     );
+}
+
+#[test]
+fn a_worker_holding_lizards_output_is_stopped_at_the_deadline() {
+    // The stand-in exits at once and leaves a worker holding its stdout. Waiting for the pipe to
+    // close would take the worker's ten seconds and then measure; the deadline has to cover the
+    // pipe, and the kill has to reach the worker, which is not the program the run started.
+    let mut repo = Repo::new();
+    repo.commit(&[("src/a.rs", "fn a() {}\n")]);
+    let text = config(&repo, "[thresholds]\nlizard_timeout_seconds = 1\n");
+    let scratch = tempfile::tempdir().unwrap_or_else(|e| unreachable!("tempdir: {e}"));
+    let pid_file = scratch.path().join("worker.pid");
+    let (_keep, path) = stand_in(&format!(
+        "[ \"$1\" = --version ] && echo 1.0 && exit 0\nsh -c 'echo $$ > {}; exec sleep 10' &\nexit 0",
+        pid_file.display()
+    ));
+    let started = Instant::now();
+    let (output, file, _keep_out) = measure(repo.path(), &["--config", &text], Some(&path));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        !output.status.success() && !file.exists() && stderr.contains("ran past 1s"),
+        "{stderr}"
+    );
+    assert!(
+        started.elapsed() < Duration::from_secs(8),
+        "{:?}",
+        started.elapsed()
+    );
+    let pid = std::fs::read_to_string(&pid_file).unwrap_or_else(|e| unreachable!("pid: {e}"));
+    let stat = PathBuf::from(format!("/proc/{}/stat", pid.trim()));
+    // A killed worker whose parent is gone may stay a zombie until something reaps it.
+    let alive = || {
+        std::fs::read_to_string(&stat).is_ok_and(|s| {
+            s.rsplit_once(") ")
+                .is_some_and(|(_, rest)| !rest.starts_with('Z'))
+        })
+    };
+    let waited = Instant::now();
+    while alive() && waited.elapsed() < Duration::from_secs(3) {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(!alive(), "the worker {} outlived the deadline", pid.trim());
+}
+
+#[test]
+fn a_lizard_timeout_too_long_for_a_deadline_still_measures() {
+    let mut repo = Repo::new();
+    repo.commit(&[("src/a.rs", &function("a", 11))]);
+    let text = config(
+        &repo,
+        "[thresholds]\nlizard_timeout_seconds = 9223372036854775807\n",
+    );
+    let got = run(&repo, &text, None);
+    assert_eq!(metric(&got, "complex_functions")["numerator"], 36);
 }

@@ -80,6 +80,19 @@ fn a_row_with_fields_after_the_end_line_is_refused() {
 }
 
 #[test]
+fn output_that_ends_inside_a_quoted_field_is_refused() {
+    let got = read(
+        "1,1,5,0,1,\"a@1-1@a.rs\",\"a.rs\",\"a\",\"a\",1,\"1",
+        &["a.rs"],
+    );
+    assert!(
+        got.as_ref()
+            .is_err_and(|e| e.contains("output that ends inside a quoted field")),
+        "{got:?}"
+    );
+}
+
+#[test]
 fn a_count_that_is_not_a_number_is_refused() {
     for row in [
         "x,1,5,0,1,\"a@1-1@a.rs\",\"a.rs\",\"a\",\"a\",1,1\n",

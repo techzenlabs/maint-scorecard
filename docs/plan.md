@@ -79,8 +79,15 @@ repository, with that repository's paths in a configuration file instead of in t
   quotes without escaping a quote in it. A code path holding a line break would read as a file
   with no functions, and one holding a double quote would come back as a path it was not given,
   so both leave the two metrics with no reading rather than refuse the whole run. So does a code
-  file missing from the export: one git printed as invalid UTF-8, or one an `export-ignore` in the
-  repository's `.git/info/attributes` dropped.
+  file name git printed as invalid UTF-8, which has no path to give and can decode to another
+  file's name, and a code file missing from the export, which an `export-ignore` in the
+  repository's `.git/info/attributes` dropped. Each path goes in the list as `./path`, because
+  lizard strips a byte-order mark from the start of the list, which would cut the first character
+  off a first path beginning with U+FEFF.
+- **A deadline covers what a program starts.** An external program runs in a process group of its
+  own, and its deadline runs until its output closes, not only until it exits. A worker it leaves
+  holding that output would otherwise keep the run waiting past the deadline; at the deadline the
+  whole group is killed.
 - **The export ignores the tree's attributes.** `git archive` obeys the archived tree's own
   `.gitattributes`, so a common `tests/** export-ignore` would drop code from the export and an
   `export-subst` would rewrite a file. The export runs with `--worktree-attributes` and

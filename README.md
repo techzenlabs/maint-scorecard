@@ -75,10 +75,12 @@ The export ignores the tree's own `.gitattributes` and the user's global attribu
 `export-ignore` or `export-subst` there does not change what is measured; an `export-ignore` in
 the repository's `.git/info/attributes` still applies, and a code file it drops leaves both metrics
 with no reading, as does a code path holding a line break or a double quote, which lizard's file
-list and CSV cannot carry. Only code files can be hotspots, however low the thresholds. The
-package carries lizard 1.24.1 on its `PATH`. Run outside the package without lizard installed,
-both metrics have no reading and the run has no `score`; a lizard that fails, or prints output
-that is not its CSV, refuses the run. `measure.json` records the version under
+list and CSV cannot carry, or a code file name that is not valid UTF-8. Only code files can be
+hotspots, however low the thresholds. The package carries lizard 1.24.1 on its `PATH`. Run
+outside the package without lizard installed, both metrics have no reading and the run has no
+`score`; a lizard that fails, or prints output that is not its CSV, refuses the run, and so does
+one that runs past `lizard_timeout_seconds`, counted until its output closes, so a worker it
+leaves holding that output is stopped too. `measure.json` records the version under
 `external_tools.lizard`, the hotspots' paths under `hotspot_files`, and each `files` entry as
 `[path, nonblank lines, commits in the window, summed complexity]`, the fourth element only when
 lizard read the tree.

@@ -1,14 +1,20 @@
 //! Running an external program with a deadline and a cap on what it may write.
 //!
 //! Both bounds are spent while the program runs: the reader stops at the cap and the program is
-//! killed, rather than the output being measured after it has all been buffered.
+//! killed, rather than the output being measured after it has all been buffered. The deadline
+//! covers the program's pipes as well as its exit, since a process it started can hold them open
+//! after it exits, and the program runs in a process group of its own, so a deadline stops what it
+//! started too.
 
 use std::ffi::OsStr;
 use std::io::{Read, Write};
+use std::os::unix::process::CommandExt;
 use std::path::Path;
-use std::process::{Child, Command, Stdio};
-use std::thread;
+use std::process::{Child, Command, ExitStatus, Stdio};
+use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
+
+use rustix::process::{Pid, Signal, kill_process_group};
 
 use crate::error::Refusal;
 
@@ -33,8 +39,9 @@ pub struct Done {
 
 /// Run `program` with `args` in `cwd`, feeding `stdin` when given, and return what it printed.
 ///
-/// Refuses when the program cannot start, runs past `limits.timeout` or writes more than
-/// `limits.max_stdout` bytes. The exit code is returned, not judged: see [`run_ok`].
+/// Refuses when the program cannot start, when it or anything holding its pipes runs past
+/// `limits.timeout`, and when it writes more than `limits.max_stdout` bytes. The exit code is
+/// returned, not judged: see [`run_ok`].
 pub fn run<S: AsRef<OsStr>>(
     program: &str,
     args: &[S],
@@ -47,7 +54,8 @@ pub fn run<S: AsRef<OsStr>>(
     command
         .args(args)
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
+        .stderr(Stdio::piped())
+        .process_group(0);
     command.stdin(if stdin.is_some() {
         Stdio::piped()
     } else {
@@ -56,6 +64,7 @@ pub fn run<S: AsRef<OsStr>>(
     if let Some(dir) = cwd {
         command.current_dir(dir);
     }
+    let started = Instant::now();
     let mut child = command.spawn().map_err(|source| Refusal::Spawn {
         program: program.to_owned(),
         source,
@@ -68,7 +77,27 @@ pub fn run<S: AsRef<OsStr>>(
     });
     let out = capture(child.stdout.take(), limits.max_stdout);
     let err = capture(child.stderr.take(), MAX_STDERR);
-    let code = wait(&mut child, limits.timeout, program, &shown)?;
+    let pipe_error = |source| Refusal::Pipe {
+        program: program.to_owned(),
+        args: shown.clone(),
+        source,
+    };
+    let status = wait(&mut child, started, limits.timeout).map_err(pipe_error)?;
+    // Exited is not finished: a process the program started may still hold its pipes, and the
+    // readers below would wait for it with no deadline.
+    let settled = status.is_some()
+        && settle(started, limits.timeout, || {
+            finished(feeder.as_ref()) && finished(out.as_ref()) && finished(err.as_ref())
+        });
+    let Some(status) = status.filter(|_| settled) else {
+        stop(&mut child);
+        return Err(Refusal::Timeout {
+            program: program.to_owned(),
+            args: shown,
+            seconds: limits.timeout.as_secs(),
+        });
+    };
+    let code = status.code();
     if let Some(handle) = feeder {
         drop(handle.join());
     }
@@ -109,7 +138,7 @@ pub fn run_ok<S: AsRef<OsStr>>(
     }
 }
 
-type Capture = Option<thread::JoinHandle<std::io::Result<Vec<u8>>>>;
+type Capture = Option<JoinHandle<std::io::Result<Vec<u8>>>>;
 
 fn capture<R: Read + Send + 'static>(pipe: Option<R>, limit: u64) -> Capture {
     pipe.map(|pipe| {
@@ -140,34 +169,48 @@ fn joined(capture: Capture, program: &str, shown: &str) -> Result<Vec<u8>, Refus
     }
 }
 
+/// The program's exit status, or none when it is still running at `timeout` after `started`.
+/// Elapsed time is compared with `timeout`, so no timeout, however long, overflows a deadline.
 fn wait(
     child: &mut Child,
+    started: Instant,
     timeout: Duration,
-    program: &str,
-    shown: &str,
-) -> Result<Option<i32>, Refusal> {
-    let deadline = Instant::now() + timeout;
+) -> std::io::Result<Option<ExitStatus>> {
     loop {
-        let status = child.try_wait().map_err(|source| Refusal::Pipe {
-            program: program.to_owned(),
-            args: shown.to_owned(),
-            source,
-        })?;
-        if let Some(status) = status {
-            return Ok(status.code());
+        if let Some(status) = child.try_wait()? {
+            return Ok(Some(status));
         }
-        if Instant::now() >= deadline {
-            // The program is being abandoned; a failed kill leaves nothing more to do.
-            drop(child.kill());
-            drop(child.wait());
-            return Err(Refusal::Timeout {
-                program: program.to_owned(),
-                args: shown.to_owned(),
-                seconds: timeout.as_secs(),
-            });
+        if started.elapsed() >= timeout {
+            return Ok(None);
         }
         thread::sleep(POLL);
     }
+}
+
+/// Whether `done` holds before `timeout` after `started`, checked every [`POLL`].
+fn settle(started: Instant, timeout: Duration, done: impl Fn() -> bool) -> bool {
+    loop {
+        if done() {
+            return true;
+        }
+        if started.elapsed() >= timeout {
+            return false;
+        }
+        thread::sleep(POLL);
+    }
+}
+
+fn finished<T>(handle: Option<&JoinHandle<T>>) -> bool {
+    handle.is_none_or(JoinHandle::is_finished)
+}
+
+/// Kill the program's process group, which holds what it started, then the program itself.
+/// The run is being abandoned, so a kill that fails leaves nothing more to do; a thread still
+/// reading a pipe is left to end when the pipe closes.
+fn stop(child: &mut Child) {
+    kill_process_group(Pid::from_child(child), Signal::KILL).ok();
+    drop(child.kill());
+    drop(child.wait());
 }
 
 fn describe<S: AsRef<OsStr>>(args: &[S]) -> String {

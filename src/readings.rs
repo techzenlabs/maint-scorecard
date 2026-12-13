@@ -186,6 +186,16 @@ fn functions<'a>(inputs: &Inputs<'a>) -> Result<Result<&'a [Function], Reading>,
         ..
     } = *inputs;
     let files: Vec<&str> = select(tree, config, &config.paths().code).collect();
+    // A name git printed as invalid UTF-8 has no path lizard can be given, and its decoded form
+    // can be another file's name, which the export holds, so the export check would pass it.
+    if let Some(path) = files.iter().find(|path| tree.is_lossy(path)) {
+        return Ok(Err(Reading::Missing {
+            reason: format!(
+                "{path:?} is the decoded name of a code file git printed as invalid UTF-8, \
+                 which lizard cannot be given"
+            ),
+        }));
+    }
     let timeout = Duration::from_secs(config.thresholds().lizard_timeout_seconds);
     Ok(match lizard.read(disk, &files, timeout)? {
         Outcome::Read { functions, .. } => Ok(functions),

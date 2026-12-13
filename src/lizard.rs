@@ -139,8 +139,9 @@ fn run(disk: &Disk<'_>, files: &[&str], timeout: Duration) -> Result<Outcome, Re
         return Ok(unread("the tree is not on disk for lizard to read".into()));
     };
     // lizard skips a listed file it cannot open without a word, which would read as a file with
-    // no functions. A path git printed that is not valid UTF-8 is one such file; one that an
-    // `export-ignore` in the repository's own `info/attributes` drops from the export is another.
+    // no functions. A file that an `export-ignore` in the repository's own `info/attributes`
+    // drops from the export is one. A name git printed as invalid UTF-8 never gets here: the
+    // reading leaves it unread first, since its decoded form can name a file the export holds.
     let mut source_bytes: u64 = 0;
     for path in files {
         match std::fs::symlink_metadata(dir.join(path)) {
@@ -184,8 +185,15 @@ fn analyse(dir: &Path, files: &[&str], limits: Limits) -> Result<Vec<Function>, 
         .prefix("maint-scorecard-lizard-")
         .tempfile()
         .map_err(|source| io(Path::new("a temporary file"), source))?;
-    let mut text = files.join("\n");
-    text.push('\n');
+    // lizard reads the list as UTF-8 with a byte-order mark when it starts with one, so a first
+    // path beginning with U+FEFF would lose it. Each path is given as `./path`, which no list can
+    // start with a mark from; lizard prints the path as given and `parse` takes the `./` off.
+    let mut text = String::new();
+    for path in files {
+        text.push_str("./");
+        text.push_str(path);
+        text.push('\n');
+    }
     listing
         .write_all(text.as_bytes())
         .and_then(|()| listing.flush())
@@ -220,7 +228,7 @@ pub fn malformed(detail: &str) -> Refusal {
 /// lizard was not given: each is output this parser misread or lizard should not have printed.
 pub fn parse(out: &str, listed: &BTreeSet<&str>) -> Result<Vec<Function>, Refusal> {
     let mut functions = Vec::new();
-    for record in records(out) {
+    for record in records(out)? {
         let shown = || record.join(",");
         let [
             nloc,
@@ -264,8 +272,9 @@ pub fn parse(out: &str, listed: &BTreeSet<&str>) -> Result<Vec<Function>, Refusa
 
 /// The records of CSV `text` as Python's `csv.reader` reads them: a field opening with `"` runs
 /// to the next lone `"`, `""` inside it is one quote, and a line break inside it is part of the
-/// field. lizard quotes every name and path, and a name can hold a line break.
-fn records(text: &str) -> Vec<Vec<String>> {
+/// field. lizard quotes every name and path, and a name can hold a line break. Output that ends
+/// inside a quoted field was cut short, so it is refused rather than read as a last row.
+fn records(text: &str) -> Result<Vec<Vec<String>>, Refusal> {
     let mut records = Vec::new();
     let mut record = Vec::new();
     let mut field = String::new();
@@ -298,9 +307,14 @@ fn records(text: &str) -> Vec<Vec<String>> {
         }
         at_start = c == ',';
     }
-    if quoted || !field.is_empty() || !record.is_empty() {
+    if quoted {
+        return Err(malformed(&format!(
+            "output that ends inside a quoted field: {field}"
+        )));
+    }
+    if !field.is_empty() || !record.is_empty() {
         record.push(field);
         records.push(record);
     }
-    records
+    Ok(records)
 }
