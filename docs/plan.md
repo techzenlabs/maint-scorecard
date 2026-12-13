@@ -16,7 +16,9 @@ repository, with that repository's paths in a configuration file instead of in t
 - **Same definitions, same counts.** Lines split where Python's `str.splitlines` splits, so a
   file holding a form feed or `U+2028` counts the same lines in both. With the original
   repository's paths in a configuration file, the first slice reproduced a stored run's
-  numerator and denominator for all ten metrics it ports, exactly.
+  numerator and denominator for all ten metrics it ports, exactly. The outside readings matched
+  too: the flake check count, the orphan count with each of its three parts, and the CI minutes
+  from a fresh `gh` reading.
 - **The series is the enabled set.** A metric not yet ported or disabled by configuration is
   not part of the score. A metric that is enabled but cannot be read leaves no `score`, only a
   `partial_score`.
@@ -53,6 +55,27 @@ repository, with that repository's paths in a configuration file instead of in t
   `DEDENT`. Both are a handful of lines in a real repository, and the original counted both.
 - **No CPU-time bound.** The original bounded each phase's CPU seconds; here the token bound
   bounds the work.
+- **An outside metric is on only where it can be read.** `flake_checks` is part of the series
+  when the commit holds `flake.nix`, `ci_minutes` when a workflow is configured; a repository
+  without either never carries a missing reading for them. `orphans` is always on, and each of
+  its parts runs only when the commit has what it reads: a root `Cargo.toml`, configured
+  vulture paths, a root `justfile`.
+- **Absent is no reading; failed is a refusal; `nix eval` is the exception.** A program that will
+  not start because it is not installed leaves the metric missing. One that runs and fails
+  refuses the run, with its error. An evaluation that prints no count is missing, not refused, as
+  the original read it: an old commit whose flake no longer evaluates is a fact about that
+  commit.
+- **`ci_minutes`' numerator is the run count.** The original stored the median itself as the
+  numerator, as it did for every count; a numerator here is an integer, and how many runs the
+  median stands on is the number worth keeping beside it. The value matches.
+- **Orphans match the original's text search, quirks included.** Recipe records are searched as
+  Python's `json.dumps` writes them, so an escaped character borders a name the same way.
+  One deliberate difference: a script's stem is escaped before it goes into the import pattern,
+  where the original let a `.` in a stem match any character.
+- **gh is the caller's.** The dev shell does not carry gh and the package puts its own last on
+  `PATH`: a gh already on `PATH` knows which account can read the repository, and one carried
+  here signed in to the active account answered 404 for a private repository the caller's could
+  read.
 - **The tree is read through git, in memory.** `git ls-tree` sizes it against a bound before
   `git cat-file --batch` reads it, and every git call has a deadline and an output cap.
 - **No caller setting moves a number.** Every call runs at the work tree's top level, the tree
@@ -116,10 +139,11 @@ repository, with that repository's paths in a configuration file instead of in t
    file's summed CCN, the hotspots' paths and lizard's version. With the original
    repository's paths in a configuration file, it reproduced the stored run's D3 value, numerator
    and denominator, the same D5 files, and every sized file's summed CCN exactly.
-4. **Readings that need the outside world, each optional (D13, D15, D16), #3.** Flake check count
-   through `nix eval`, CI wall time through `gh` for a configured workflow, and orphans:
-   cargo-machete's unused crates plus `just` recipes nothing references. A tool that is absent
-   leaves the metric unread; a tool that fails refuses.
+4. **Done: readings that need the outside world, each optional (D13, D15, D16), #3.**
+   `flake_checks` through `nix eval`, `ci_minutes` through `gh` for a configured workflow, and
+   `orphans`: cargo-machete's unused crates, vulture at 80% confidence over configured Python
+   paths, and `just` recipes and scripts nothing references. A tool that is absent leaves the
+   metric unread; a tool that fails refuses.
 5. **The report, #4.** One self-contained HTML page from the stored runs: the score's history, each
    metric's trend, the largest and busiest files. No fetches, no CDN.
 
