@@ -5,7 +5,7 @@
 //! dashed vertical rule.
 
 use super::runs::Run;
-use super::{count, esc, number, shown, text_width};
+use super::{count, esc, exact, number, shown, text_width};
 
 /// Horizontal positions for `n` runs spread over `width` starting at `left`; a lone run is centred.
 fn x_positions(n: usize, left: f64, width: f64) -> Vec<f64> {
@@ -103,10 +103,12 @@ fn date_ticks(runs: &[Run], x: &[f64], width: f64, baseline: f64) -> String {
     out
 }
 
-/// The commit dates the runs cover, `first to last`, or the one date of a single run.
+/// The commit dates the runs cover, earliest to latest, or the one date they share. Runs are
+/// ordered by instant and each date is the commit's own local date, so the first and last runs
+/// need not hold the earliest and latest dates.
 fn span(runs: &[Run]) -> String {
-    let first = runs.first().map_or("", Run::date);
-    let last = runs.last().map_or("", Run::date);
+    let first = runs.iter().map(Run::date).min().unwrap_or("");
+    let last = runs.iter().map(Run::date).max().unwrap_or("");
     if first == last {
         format!("Commits dated {first}")
     } else {
@@ -265,8 +267,8 @@ pub fn band_chart(runs: &[Run], id: &str) -> String {
                 esc(id),
                 esc(run.date()),
                 shown(row.value),
-                number(row.green, 3),
-                number(row.red, 3)
+                exact(row.green),
+                exact(row.red)
             );
         }
     }

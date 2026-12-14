@@ -169,9 +169,30 @@ pub fn treemap(groups: &[(String, Vec<Cell>)], window: &str) -> String {
          rectangle is listed in the table below.\" viewBox=\"0 0 {w} {h}\">"
     );
     let areas: Vec<f64> = groups.iter().map(|(_, c)| as_f64(total(c))).collect();
-    for (index, (gx, gy, gw, gh)) in squarify(&areas, (0.0, 0.0, w, h)) {
+    let boxes: Vec<(usize, Rect, f64, Rect)> = squarify(&areas, (0.0, 0.0, w, h))
+        .into_iter()
+        .map(|(index, (gx, gy, gw, gh))| {
+            let head = if gw > 60.0 && gh > 40.0 { 16.0 } else { 0.0 };
+            let inset = (gw / 4.0).min(1.0).min((gh - head) / 4.0).max(0.0);
+            let inner = (
+                gx + inset,
+                gy + head + inset,
+                gw - 2.0 * inset,
+                gh - head - 2.0 * inset,
+            );
+            (index, (gx, gy, gw, gh), head, inner)
+        })
+        .collect();
+    // A box's title and inset take a share of its area that differs from box to box, so every
+    // box's cells are drawn at the scale of the most crowded one: one area per line everywhere,
+    // and a smaller file never draws larger than a bigger one.
+    let scale = boxes
+        .iter()
+        .filter(|(index, ..)| areas[*index] > 0.0)
+        .map(|(index, _, _, (_, _, iw, ih))| iw * ih / areas[*index])
+        .fold(f64::INFINITY, f64::min);
+    for (index, (gx, gy, gw, _), head, (ix, iy, iw, ih)) in boxes {
         let (name, cells) = &groups[index];
-        let head = if gw > 60.0 && gh > 40.0 { 16.0 } else { 0.0 };
         let title = fitted(name, gw - 8.0);
         if head > 0.0 && !title.is_empty() {
             put!(
@@ -182,25 +203,27 @@ pub fn treemap(groups: &[(String, Vec<Cell>)], window: &str) -> String {
                 esc(&title)
             );
         }
-        let inset = (gw / 4.0).min(1.0).min((gh - head) / 4.0).max(0.0);
-        let inner = (
-            gx + inset,
-            gy + head + inset,
-            gw - 2.0 * inset,
-            gh - head - 2.0 * inset,
-        );
+        if !scale.is_finite() || iw <= 0.0 || ih <= 0.0 {
+            continue;
+        }
+        let needed = areas[index] * scale;
+        let used = if iw >= ih {
+            (ix, iy, needed / ih, ih)
+        } else {
+            (ix, iy, iw, needed / iw)
+        };
         let sizes: Vec<f64> = cells.iter().map(|c| as_f64(c.lines)).collect();
-        for (at, rect) in squarify(&sizes, inner) {
+        for (at, rect) in squarify(&sizes, used) {
             out.push_str(&cell_svg(&cells[at], rect));
         }
     }
     out + "</svg>"
 }
 
+/// One rectangle, drawn at exactly the size the layout gave it so that its area stays in
+/// proportion to its lines; the outline every rectangle carries is what separates neighbours.
 fn cell_svg(cell: &Cell, (x, y, w, h): Rect) -> String {
     let tone = shade(cell.commits);
-    let gap = (w / 4.0).min(0.5);
-    let gap_y = (h / 4.0).min(0.5);
     let base = cell.name.rsplit('/').next().unwrap_or(&cell.name);
     let label = if h >= 16.0 && text_width(base) + 8.0 < w {
         format!(
@@ -213,13 +236,9 @@ fn cell_svg(cell: &Cell, (x, y, w, h): Rect) -> String {
         String::new()
     };
     format!(
-        "<g class=\"cell\"><title>{}</title><rect class=\"heat{tone}\" x=\"{:.1}\" y=\"{:.1}\" width=\"{:.1}\" \
-         height=\"{:.1}\"/>{label}</g>",
+        "<g class=\"cell\"><title>{}</title><rect class=\"heat{tone}\" x=\"{x:.3}\" y=\"{y:.3}\" \
+         width=\"{w:.3}\" height=\"{h:.3}\"/>{label}</g>",
         describe(cell),
-        x + gap,
-        y + gap_y,
-        (w - 2.0 * gap).max(0.5),
-        (h - 2.0 * gap_y).max(0.5)
     )
 }
 

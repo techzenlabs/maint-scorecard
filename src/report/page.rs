@@ -5,7 +5,7 @@ use crate::metric::Metric;
 
 use super::files::{self, Cell};
 use super::runs::{FileRow, MetricRow, Run};
-use super::{as_f64, change, charts, esc, number, palette, shown};
+use super::{as_f64, change, charts, esc, exact, number, palette, shown};
 
 /// The page's stylesheet, apart from the colour properties and the shade classes.
 const CSS: &str = "\
@@ -74,13 +74,14 @@ fn shade_css() -> String {
 }
 
 fn head(runs: &[Run], latest: &Run) -> String {
-    let first = runs.first().map_or("", Run::date);
+    let first = runs.iter().map(Run::date).min().unwrap_or("");
+    let last = runs.iter().map(Run::date).max().unwrap_or("");
     format!(
         "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" \
          content=\"width=device-width,initial-scale=1\"><title>Maintainability scorecard \
          ({date})</title><style>{}{CSS}{}</style></head><body><main class=\"page\"><h1>\
          Maintainability scorecard ({date})</h1><p class=\"lede\">Built from {} {} covering \
-         commits dated {} through {date}, grouped into {} {}. Newest: run <code>{}</code>, \
+         commits dated {} through {}, grouped into {} {}. Newest: run <code>{}</code>, \
          commit <code>{}</code>, committed {}. This page is informational only; nothing gates \
          on it, and the direction the score moves says more than its level.</p>",
         palette::css(),
@@ -88,6 +89,7 @@ fn head(runs: &[Run], latest: &Run) -> String {
         runs.len(),
         plural(runs.len(), "run", "runs"),
         esc(first),
+        esc(last),
         latest.series + 1,
         plural(latest.series + 1, "series", "series"),
         esc(&latest.name),
@@ -249,7 +251,7 @@ fn metric_row(id: &str, latest: &Run, before: Option<&Run>) -> Vec<String> {
             _ => shown(r.value),
         },
     );
-    let band = |pick: fn(&MetricRow) -> f64| row.map_or_else(String::new, |r| number(pick(r), 3));
+    let band = |pick: fn(&MetricRow) -> f64| row.map_or_else(String::new, |r| exact(pick(r)));
     vec![
         format!("<code>{}</code>", esc(id)),
         definition(id),
@@ -306,23 +308,32 @@ fn band_figure(runs: &[Run], id: &str) -> String {
     let bounds = latest.map_or_else(String::new, |r| {
         format!(
             "; green {}, red {}, weight {}",
-            number(r.green, 3),
-            number(r.red, 3),
+            exact(r.green),
+            exact(r.red),
             r.weight
         )
     });
     let rows: Vec<Vec<String>> = runs
         .iter()
         .rev()
-        .filter_map(|run| {
-            let row = run.metric(id)?;
-            Some(vec![
+        .map(|run| {
+            let (value, green, red) = run.metric(id).map_or_else(
+                || {
+                    (
+                        "absent from this run".to_owned(),
+                        String::new(),
+                        String::new(),
+                    )
+                },
+                |row| (shown(row.value), exact(row.green), exact(row.red)),
+            );
+            vec![
                 esc(run.date()),
                 format!("<code>{}</code>", esc(&run.name)),
-                shown(row.value),
-                number(row.green, 3),
-                number(row.red, 3),
-            ])
+                value,
+                green,
+                red,
+            ]
         })
         .collect();
     format!(
@@ -367,7 +378,7 @@ fn bands_section(runs: &[Run], ids: &[String]) -> String {
 /// What the file pictures cover, escaped: the run's commit date and its history window.
 fn window(latest: &Run) -> String {
     format!(
-        "Files at the commit dated {}, commits counted over the {} days before it",
+        "Files at the commit dated {}, commits counted over the {} days up to and including it",
         esc(latest.date()),
         latest.history_days
     )

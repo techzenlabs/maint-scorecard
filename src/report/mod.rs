@@ -55,8 +55,27 @@ pub fn esc(text: &str) -> String {
 /// in threes with commas and uses U+2212 for a negative sign.
 #[must_use]
 pub fn number(value: f64, digits: usize) -> String {
-    let fixed = format!("{:.*}", digits, value.abs());
-    let (whole, fraction) = fixed.split_once('.').unwrap_or((&fixed, ""));
+    grouped(&format!("{:.*}", digits, value.abs()), value < 0.0)
+}
+
+/// Formats `value` exactly: the shortest decimal that reads back as the same number, grouped and
+/// signed as [`number`] does. A magnitude of 10^15 or more, or below 10^-6, is written as a
+/// mantissa and a power of ten, `9e306`, since its plain digits would run to hundreds.
+#[must_use]
+pub fn exact(value: f64) -> String {
+    let size = value.abs();
+    if size != 0.0 && !(1e-6..1e15).contains(&size) {
+        let written = format!("{size:e}");
+        let sign = if value < 0.0 { "\u{2212}" } else { "" };
+        return format!("{sign}{}", written.replacen("e-", "e\u{2212}", 1));
+    }
+    grouped(&format!("{size}"), value < 0.0)
+}
+
+/// `fixed`, a nonnegative decimal, with its integer part grouped in threes, trailing zeros
+/// dropped, and U+2212 in front when `negative` and the result is not zero.
+fn grouped(fixed: &str, negative: bool) -> String {
+    let (whole, fraction) = fixed.split_once('.').unwrap_or((fixed, ""));
     let mut grouped = String::new();
     for (index, ch) in whole.chars().enumerate() {
         if index > 0 && (whole.len() - index) % 3 == 0 {
@@ -65,7 +84,7 @@ pub fn number(value: f64, digits: usize) -> String {
         grouped.push(ch);
     }
     let fraction = fraction.trim_end_matches('0');
-    let sign = if value < 0.0 && (grouped != "0" || !fraction.is_empty()) {
+    let sign = if negative && (grouped != "0" || !fraction.is_empty()) {
         "\u{2212}"
     } else {
         ""
@@ -77,10 +96,11 @@ pub fn number(value: f64, digits: usize) -> String {
     }
 }
 
-/// A value to three decimals, or `no reading` when there is none.
+/// A value written exactly, or `no reading` when there is none. Stored values come rounded
+/// from `measure`; writing them exactly keeps a band's bounds apart however close they are.
 #[must_use]
 pub fn shown(value: Option<f64>) -> String {
-    value.map_or_else(|| "no reading".to_owned(), |v| number(v, 3))
+    value.map_or_else(|| "no reading".to_owned(), exact)
 }
 
 /// `now - before` with an explicit sign, or a phrase naming the side that has no reading.

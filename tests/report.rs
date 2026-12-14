@@ -736,6 +736,9 @@ fn every_metric_chart_is_followed_by_a_table_of_its_values_and_bounds() {
     first["metrics"][0]["red"] = json!(30.0);
     runs.add("one", &first);
     runs.add("two", &run(2, Some(85.0), CONFIG_B));
+    let mut without = run(3, Some(85.0), CONFIG_B);
+    without["metrics"] = json!([]);
+    runs.add("three", &without);
     let doc = Html::parse_document(&runs.page());
     let figures = select(&doc, ".panels figure");
     assert_eq!(figures.len(), 1);
@@ -746,6 +749,7 @@ fn every_metric_chart_is_followed_by_a_table_of_its_values_and_bounds() {
         assert_eq!(
             rows_of(tables[0]),
             [
+                ["2026-01-03", "three", "absent from this run", "", ""],
                 ["2026-01-02", "two", "20", "15", "70"],
                 ["2026-01-01", "one", "20", "10", "30"],
             ]
@@ -850,20 +854,36 @@ fn every_chart_mark_draws_in_a_colour_held_to_3_to_1_on_the_page() {
 #[test]
 fn every_chart_description_leads_with_the_dates_it_covers() {
     let runs = Runs::new();
-    runs.add("1", &run(1, Some(70.0), CONFIG_A));
-    runs.add("2", &run(2, Some(72.0), CONFIG_A));
+    // Ordered by instant, the run dated 2026-01-02 in its own offset falls between two dated
+    // 2026-01-01, so neither the first nor the last run holds the latest date.
+    let at = |when: &str, score: f64| {
+        let mut value = run(1, Some(score), CONFIG_A);
+        value["committed"] = json!(when);
+        value
+    };
+    runs.add("1", &at("2026-01-01T22:00:00Z", 70.0));
+    runs.add("2", &at("2026-01-02T00:30:00+02:00", 71.0));
+    runs.add("3", &at("2026-01-01T23:00:00Z", 72.0));
     let doc = Html::parse_document(&runs.page());
     let labels: Vec<String> = select(&doc, "svg")
         .iter()
         .filter_map(|s| s.value().attr("aria-label").map(str::to_owned))
         .collect();
     assert_eq!(labels.len(), 4, "{labels:?}");
+    let lede: String = select(&doc, "p.lede")
+        .iter()
+        .flat_map(ElementRef::text)
+        .collect();
+    assert!(
+        lede.contains("covering commits dated 2026-01-01 through 2026-01-02"),
+        "{lede}"
+    );
     for label in &labels {
         assert!(
             label.starts_with("Commits dated 2026-01-01 to 2026-01-02: ")
                 || label.starts_with(
-                    "Files at the commit dated 2026-01-02, commits counted over the 90 days \
-                     before it: "
+                    "Files at the commit dated 2026-01-01, commits counted over the 90 days \
+                     up to and including it: "
                 ),
             "{label}"
         );
@@ -901,4 +921,101 @@ fn a_measure_json_that_is_a_link_is_refused() {
         .unwrap_or_else(|e| unreachable!("symlink: {e}"));
     let got = runs.render().err().unwrap_or_default();
     assert!(got.contains("is not a regular file"), "{got}");
+}
+
+#[test]
+fn every_bound_is_read_and_shown_exactly_however_small_or_close() {
+    let close = f64::from_bits(0.03_f64.to_bits() + 1);
+    for (green, red, shown) in [
+        (-0.0001, 0.0001, ["\u{2212}0.0001", "0.0001"]),
+        (0.03, close, ["0.03", "0.030000000000000002"]),
+        (-9e306, 9e306, ["\u{2212}9e306", "9e306"]),
+    ] {
+        let runs = Runs::new();
+        let mut value = run(1, Some(80.0), CONFIG_A);
+        value["metrics"][0]["green"] = json!(green);
+        value["metrics"][0]["red"] = json!(red);
+        value["metrics"][0]["value"] = json!(0.0);
+        runs.add("1", &value);
+        let page = runs
+            .render()
+            .unwrap_or_else(|e| unreachable!("green {green}, red {red}: {e}"));
+        let doc = Html::parse_document(&page);
+        let table = select(&doc, ".panels figure table")
+            .into_iter()
+            .next()
+            .unwrap_or_else(|| unreachable!("no metric table"));
+        assert_eq!(
+            rows_of(table),
+            [["2026-01-01", "1", "0", shown[0], shown[1]]],
+            "green {green}, red {red}"
+        );
+        let tooltip: String = select(&doc, ".panels figure svg circle title")
+            .iter()
+            .flat_map(ElementRef::text)
+            .collect();
+        assert!(
+            tooltip.ends_with(&format!("(green {}, red {})", shown[0], shown[1])),
+            "{tooltip}"
+        );
+    }
+}
+
+/// Each treemap rectangle's nonblank lines, read from its tooltip, and its drawn area.
+fn treemap_cells(page: &str) -> Vec<(f64, f64)> {
+    let doc = Html::parse_document(page);
+    select(&doc, "svg g.cell")
+        .iter()
+        .map(|cell| {
+            let title: String = within(*cell, "title")
+                .iter()
+                .flat_map(ElementRef::text)
+                .collect();
+            let lines = title
+                .split_once(": ")
+                .and_then(|(_, rest)| rest.split_once(" nonblank lines"))
+                .map(|(n, _)| n.replace(',', ""))
+                .and_then(|n| n.parse::<f64>().ok())
+                .unwrap_or_else(|| unreachable!("no lines in {title}"));
+            let rect = within(*cell, "rect")
+                .into_iter()
+                .next()
+                .unwrap_or_else(|| unreachable!("no rect in {title}"));
+            let size = |name: &str| {
+                rect.value()
+                    .attr(name)
+                    .and_then(|v| v.parse::<f64>().ok())
+                    .unwrap_or_else(|| unreachable!("{title}: no {name}"))
+            };
+            (lines, size("width") * size("height"))
+        })
+        .collect()
+}
+
+#[test]
+fn a_treemap_rectangle_s_area_follows_its_lines_in_every_box() {
+    let runs = Runs::new();
+    let mut value = run(1, Some(80.0), CONFIG_A);
+    value["files"] = json!([
+        ["a/big.rs", 100_000, 3],
+        ["a/little.rs", 7, 1],
+        ["b/other.rs", 12, 1],
+        ["c/big.rs", 1_000, 2],
+        ["d/x/one.rs", 400, 1],
+        ["d/x/two.rs", 300, 0],
+    ]);
+    runs.add("1", &value);
+    let cells = treemap_cells(&runs.page());
+    assert_eq!(cells.len(), 6);
+    let per_line: Vec<f64> = cells.iter().map(|(lines, area)| area / lines).collect();
+    let (low, high) = per_line
+        .iter()
+        .fold((f64::INFINITY, 0.0_f64), |(lo, hi), &r| {
+            (lo.min(r), hi.max(r))
+        });
+    // Within the rounding of three decimals on the thinnest rectangle.
+    assert!(
+        high / low < 1.05,
+        "area per line from {low} to {high}: {cells:?}"
+    );
 }

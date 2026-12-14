@@ -10,6 +10,9 @@ use std::fs::File;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
+use rustix::fs::{Mode, OFlags};
+use rustix::io::Errno;
+
 use serde::Deserialize;
 
 use crate::error::Refusal;
@@ -289,12 +292,19 @@ fn read_capped(path: &Path, max_bytes: u64) -> Result<Vec<u8>, Refusal> {
         path: path.display().to_string(),
         source,
     };
-    // Checked before the open: opening a named pipe blocks until a writer appears. The link
-    // itself is examined, so a link to a pipe or to a file elsewhere is refused too.
-    if !std::fs::symlink_metadata(path).map_err(io)?.is_file() {
+    // The check binds to what was opened, not to the name: a name checked and then opened again
+    // could be swapped between the two. Opening does not follow a link, and does not wait for a
+    // writer, which opening a named pipe would; what was opened is then read only if it is a
+    // regular file.
+    let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC;
+    let file = match rustix::fs::open(path, flags, Mode::empty()) {
+        Ok(fd) => File::from(fd),
+        Err(Errno::LOOP) => return Err(refuse(path, "is not a regular file but a link")),
+        Err(errno) => return Err(io(std::io::Error::from(errno))),
+    };
+    if !file.metadata().map_err(io)?.is_file() {
         return Err(refuse(path, "is not a regular file"));
     }
-    let file = File::open(path).map_err(io)?;
     let mut bytes = Vec::new();
     // One byte past the cap is how an oversized file is seen without reading all of it.
     file.take(max_bytes.saturating_add(1))

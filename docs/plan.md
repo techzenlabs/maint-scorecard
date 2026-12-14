@@ -168,13 +168,22 @@ repository, with that repository's paths in a configuration file instead of in t
   parsed straight into its typed form (a first pass reads only `format`), and of the runs read
   so far only the newest keeps its `files`, the list the page draws. Peak memory is one file's
   bytes and parse plus every run's metric rows and configuration text.
-- **A `measure.json` is checked to be a regular file before it is opened.** Opening a named
-  pipe blocks until something writes to it, so a check after the open would never be reached.
-  The check reads the entry itself, not what it links to, so a link is refused.
+- **A `measure.json` is read only when what was opened is a regular file.** It is opened
+  without following a link and without waiting for a writer, which opening a named pipe would
+  otherwise do, and the opened file's own type is checked before a byte is read. A check of the
+  name followed by a second open could be fooled by swapping the entry between the two.
 - **A run directory's name must be UTF-8.** The name is shown on the page and breaks ties in
   the run order; a lossy conversion could give two directories one name.
 - **Each metric chart carries its own table.** The table lists every run's value with the green
-  and red bounds it was drawn against, since a point's height means nothing without them.
+  and red bounds it was drawn against, since a point's height means nothing without them, and
+  names the runs the metric is absent from.
+- **Numbers are read and written exactly.** `serde_json` parses with `float_roundtrip`, so two
+  bounds one bit apart stay two bounds, and the page writes a value or bound as the shortest
+  decimal that reads back as it. A band's position is a fraction of its width, taken on halves
+  when a difference overflows.
+- **The treemap has one scale.** Every box's title and inset take a different share of its
+  area, so all cells are drawn at the scale of the most crowded box, leaving blank room in the
+  others, and no cell has a minimum size. A smaller file never draws larger than a bigger one.
 
 ## Slices
 

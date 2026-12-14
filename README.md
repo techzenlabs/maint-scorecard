@@ -205,13 +205,15 @@ is not a directory with a UTF-8 name holding a `measure.json` is refused, and so
 
 The page has, in order: the score history; one small chart per metric, scaled between its
 green and red bounds; the newest run's metrics with their change since the previous run of the
-same series; a treemap of the newest run's sized files, where a rectangle's size comes from
-nonblank lines and its colour from commits in the history window; a log-log scatter of lines
+same series; a treemap of the newest run's sized files, where a rectangle's area is its
+nonblank lines at one scale across the whole map and its colour is its commits in the history
+window, which ends with the measured commit and includes it; a log-log scatter of lines
 against commits; the biggest and most-changed files; and each series' configuration. Metrics are
 read by id, so a metric this build does not know is still listed, without a definition. Every
 chart has an `aria-label` describing it, led by the commit dates or the history window it covers,
-and is followed by a table of the numbers it draws; each metric's table gives the green and red
-bounds each run used.
+and is followed by a table of the numbers it draws; each metric's table lists every run, with
+the green and red bounds it used, or says the metric is absent from it. Values and bounds are
+written exactly, as the shortest decimal that reads back as the stored number.
 
 A run whose recorded configuration differs from the run before starts a new series, and no line
 joins two series; a dashed rule marks where each one starts. Configurations compare as parsed
