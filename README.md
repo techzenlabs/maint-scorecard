@@ -2,7 +2,8 @@
 
 An advisory maintainability scorecard for a git repository. `maint-scorecard measure` reads one
 commit's tree and the history before it, scores each metric between a green and a red value,
-and writes `measure.json`. Run it daily or per release and watch the trend.
+and writes `measure.json`. Run it daily or per release and watch the trend: `maint-scorecard
+report` draws the stored runs as one HTML page.
 
 It is not a gate. Nothing here fails a build because a number moved: a scorecard that blocks
 merges becomes one more thing to satisfy instead of a measurement.
@@ -185,6 +186,54 @@ comma vulture splits on. An exclusion still counts toward the inventory's file a
 The file in the commit is read before the tree, so its `max_tree_bytes` (default 1 GiB) bounds
 the tree read. Changing a band, weight or path set starts a new series; `measure.json` records
 the configuration it ran under.
+
+## Report
+
+`maint-scorecard report --runs DIR --out report.html` writes one HTML page over stored runs.
+`DIR` holds one directory per run, each with the `measure.json` that `measure` wrote:
+
+```
+runs/
+  2026-03-01/measure.json
+  2026-03-08/measure.json
+```
+
+`measure --out runs/2026-03-08` adds a run. A directory may take any UTF-8 name: runs are ordered
+by commit time, then by name. An entry whose name starts with `.` is skipped; any other entry that
+is not a directory with a UTF-8 name holding a `measure.json` is refused, and so is a
+`measure.json` that is not a regular file, a link included.
+
+The page has, in order: the score history; one small chart per metric, scaled between its
+green and red bounds; the newest run's metrics with their change since the previous run of the
+same series; a treemap of the newest run's sized files, where a rectangle's area is its
+nonblank lines at one scale across the whole map and its colour is its commits in the history
+window, which ends with the measured commit and includes it; a log-log scatter of lines
+against commits; the biggest and most-changed files; and each series' configuration. Metrics are
+read by id, so a metric this build does not know is still listed, without a definition. Every
+chart has an `aria-label` describing it, led by the commit dates or the history window it covers,
+and is followed by a table of the numbers it draws; each metric's table lists every run, with
+the green and red bounds it used, or says the metric is absent from it. Values and bounds are
+written exactly, as the shortest decimal that reads back as the stored number.
+
+A run whose recorded configuration differs from the run before starts a new series, and no line
+joins two series; a dashed rule marks where each one starts. Configurations compare as parsed
+TOML, so key order does not matter, but a build that records a new configuration key starts a new
+series too. The change shown for the latest run is against the run before only when both are in
+one series.
+
+The page is self-contained: inline CSS and inline SVG, no script, nothing loaded from anywhere. It
+follows the reader's light or dark preference. In both schemes every text colour pair holds a
+contrast of at least 4.5:1 (body and secondary text on the page and on the score box, and each
+treemap label on its fill) and every data mark at least 3:1 (lines and points on the page and
+the score box, the chart guides that place them, among them each metric chart's green and red
+rules, dashed rules, and the outline drawn around every treemap rectangle and legend chip, so
+that the palest fills still stand apart from the page). A test computes the WCAG ratios
+from the palette the CSS is generated from.
+
+The input is bounded. `--max-runs` (default 1000) refuses a runs directory holding more runs,
+`--max-measure-bytes` (default 33554432) refuses a larger `measure.json`, and a `measure.json`
+whose `format` this build does not read (it reads `1`) is refused. These are flags, not keys in
+`maint-scorecard.toml`, because that file is read from a measured commit and recorded in every run.
 
 ## Develop
 

@@ -131,6 +131,59 @@ repository, with that repository's paths in a configuration file instead of in t
   documents, configuration and deleted files too; taking candidates from it let a zero
   `hotspot_ccn` count them. With candidates from the tree's code files, every threshold has a
   meaning at zero, so neither hotspot threshold is refused there.
+- **A series is a stretch of consecutive runs under one configuration.** The report compares
+  each run's recorded configuration, parsed as TOML, with the run before. A return to an earlier
+  configuration starts a new series rather than rejoining the old one, since a line between them
+  would cross the runs in between; the page says which earlier series it matches.
+- **The report's bounds are flags.** A run count and a `measure.json` size cap bound what the
+  report reads. They are not keys in `maint-scorecard.toml`, because that file is recorded in
+  every run and a report setting there would split a series.
+- **The report reads the formats it names.** `READABLE_FORMATS` lists the `measure.json` formats
+  the report reads, and a test fails when it lacks the one `measure` writes, so bumping the
+  format means deciding whether older runs still read.
+- **The pictures are bounded, not the runs.** The treemap draws the 60 largest files as cells
+  of their own and folds the rest of each two-level directory into one cell; the scatter plots
+  at most 300 files by lines times commits. The original folded every file under its large-file
+  threshold, which in a small repository leaves one cell per directory.
+- **The no-fetch check is a test.** The original refused to write a page that would load
+  anything. Here a test parses the page with an HTML5 parser (`scraper`, a dev-dependency) and
+  finds no fetch and no script; the finder is checked against a corpus of pages that fetch and
+  pages that only link.
+- **Contrast is a test over the palette the CSS is built from.** Text pairs, at 4.5:1 or more:
+  `ink` and `ink2` on `surface` and `raised`, and each treemap label `on0` to `on4` on its fill
+  `heat0` to `heat4`. Mark pairs, at 3:1 or more: `s1` on `surface` and `raised`, `ink` on
+  `surface` (the dashed rules), `ink2` on `surface` and `grid` on `surface` (the gridlines and
+  each metric chart's green and red rules). A second test reads the page's stylesheet and fails
+  when a line, point or rectangle in a chart draws in a colour no mark pair holds. The palest
+  fills are deliberately close to the page (`heat0` is about 1.2:1 in light), so every treemap
+  rectangle and legend chip is outlined in `ink2`; the outline, not the fill, is what separates
+  a cell from the page. Ratios
+  at this commit, light then dark: `ink`/`surface` 16.6 and 15.4, `ink2`/`surface` 7.4 and 8.8,
+  `ink2`/`raised` 6.7 and 7.5, the lowest label pair 5.5 and 6.6, `s1`/`raised` 4.7 and 5.7,
+  `grid`/`surface` 3.4 and 3.5.
+- **The page's wording and styles are written for this tool.** The Python page was the
+  reference for what to show, not for how to say it: the explanatory prose, labels, tooltips
+  and stylesheet were written afresh rather than translated.
+- **The report holds one `files` list.** Runs are read one at a time; each `measure.json` is
+  parsed straight into its typed form (a first pass reads only `format`), and of the runs read
+  so far only the newest keeps its `files`, the list the page draws. Peak memory is one file's
+  bytes and parse plus every run's metric rows and configuration text.
+- **A `measure.json` is read only when what was opened is a regular file.** It is opened
+  without following a link and without waiting for a writer, which opening a named pipe would
+  otherwise do, and the opened file's own type is checked before a byte is read. A check of the
+  name followed by a second open could be fooled by swapping the entry between the two.
+- **A run directory's name must be UTF-8.** The name is shown on the page and breaks ties in
+  the run order; a lossy conversion could give two directories one name.
+- **Each metric chart carries its own table.** The table lists every run's value with the green
+  and red bounds it was drawn against, since a point's height means nothing without them, and
+  names the runs the metric is absent from.
+- **Numbers are read and written exactly.** `serde_json` parses with `float_roundtrip`, so two
+  bounds one bit apart stay two bounds, and the page writes a value or bound as the shortest
+  decimal that reads back as it. A band's position is a fraction of its width, taken on halves
+  when a difference overflows.
+- **The treemap has one scale.** Every box's title and inset take a different share of its
+  area, so all cells are drawn at the scale of the most crowded box, leaving blank room in the
+  others, and no cell has a minimum size. A smaller file never draws larger than a bigger one.
 
 ## Slices
 
@@ -154,8 +207,11 @@ repository, with that repository's paths in a configuration file instead of in t
    `orphans`: cargo-machete's unused crates, vulture at 80% confidence over configured Python
    paths, and `just` recipes and scripts nothing references. A tool that is absent leaves the
    metric unread; a tool that fails refuses.
-5. **The report, #4.** One self-contained HTML page from the stored runs: the score's history, each
-   metric's trend, the largest and busiest files. No fetches, no CDN.
+5. **Done: the report, #4.** `maint-scorecard report` writes one self-contained HTML page from
+   the stored runs: the score's history, each metric's trend on its band, the change since the
+   run before, a treemap and a size-against-churn scatter of the latest run's files, and the
+   largest and busiest files. The LLM grading, suggestions, issues and payoff the original page
+   carried are not ported.
 
 ## Not ported
 

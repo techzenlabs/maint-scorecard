@@ -16,6 +16,7 @@ pub mod metric;
 pub mod outside;
 mod process;
 pub mod readings;
+pub mod report;
 pub mod tokens;
 pub mod tree;
 
