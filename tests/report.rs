@@ -400,7 +400,7 @@ fn the_file_pictures_are_bounded_however_many_files_a_run_sized() {
         .find(|s| {
             s.value()
                 .attr("aria-label")
-                .is_some_and(|l| l.starts_with("Treemap"))
+                .is_some_and(|l| l.contains(": treemap of"))
         })
         .unwrap_or_else(|| unreachable!("no treemap"));
     assert_eq!(within(*treemap, "rect").len(), 60 + 3);
@@ -409,7 +409,7 @@ fn the_file_pictures_are_bounded_however_many_files_a_run_sized() {
         .find(|s| {
             s.value()
                 .attr("aria-label")
-                .is_some_and(|l| l.starts_with("Scatter"))
+                .is_some_and(|l| l.contains(": scatter plot of"))
         })
         .unwrap_or_else(|| unreachable!("no scatter"));
     assert_eq!(within(*scatter, "circle").len(), 300);
@@ -690,4 +690,215 @@ fn the_binary_writes_the_page_and_refuses_a_zero_bound() {
         !refused.status.success() && stderr.contains("invalid value '0' for '--max-runs"),
         "{stderr}"
     );
+}
+
+#[test]
+fn the_sections_come_in_the_documented_order() {
+    let runs = Runs::new();
+    runs.add("1", &run(1, Some(80.0), CONFIG_A));
+    let doc = Html::parse_document(&runs.page());
+    let headings: Vec<String> = select(&doc, "h2")
+        .iter()
+        .map(|h| h.text().collect())
+        .collect();
+    assert_eq!(
+        headings,
+        [
+            "Score history",
+            "Metric trends against their bounds",
+            "Metrics in the newest run",
+            "Files by size and churn",
+            "Size against churn",
+            "Biggest and most-changed files",
+            "Series",
+        ]
+    );
+}
+
+/// The cells of every body row of `table`, each cell's text trimmed.
+fn rows_of(table: ElementRef<'_>) -> Vec<Vec<String>> {
+    within(table, "tbody tr")
+        .iter()
+        .map(|row| {
+            within(*row, "td")
+                .iter()
+                .map(|cell| cell.text().collect::<String>().trim().to_owned())
+                .collect()
+        })
+        .collect()
+}
+
+#[test]
+fn every_metric_chart_is_followed_by_a_table_of_its_values_and_bounds() {
+    let runs = Runs::new();
+    let mut first = run(1, Some(80.0), CONFIG_A);
+    first["metrics"][0]["green"] = json!(10.0);
+    first["metrics"][0]["red"] = json!(30.0);
+    runs.add("one", &first);
+    runs.add("two", &run(2, Some(85.0), CONFIG_B));
+    let doc = Html::parse_document(&runs.page());
+    let figures = select(&doc, ".panels figure");
+    assert_eq!(figures.len(), 1);
+    for figure in figures {
+        let svg = within(figure, "svg");
+        let tables = within(figure, "table");
+        assert_eq!((svg.len(), tables.len()), (1, 1));
+        assert_eq!(
+            rows_of(tables[0]),
+            [
+                ["2026-01-02", "two", "20", "15", "70"],
+                ["2026-01-01", "one", "20", "10", "30"],
+            ]
+        );
+    }
+}
+
+/// The vertical positions of a metric panel's points, read from the page.
+fn band_points(page: &str) -> Vec<String> {
+    let doc = Html::parse_document(page);
+    select(&doc, ".panels figure svg circle")
+        .iter()
+        .filter_map(|c| c.value().attr("cy").map(str::to_owned))
+        .collect()
+}
+
+#[test]
+fn a_reading_midway_between_any_finite_bounds_is_drawn_midway_between_the_rules() {
+    for (green, red) in [
+        (10.0, 30.0),
+        (-9e306, 9e306),
+        (-1.7e308, 1.7e308),
+        (1.7e308, -1.7e308),
+    ] {
+        let runs = Runs::new();
+        let mut value = run(1, Some(80.0), CONFIG_A);
+        value["metrics"][0]["green"] = json!(green);
+        value["metrics"][0]["red"] = json!(red);
+        value["metrics"][0]["value"] = json!(f64::midpoint(green, red));
+        runs.add("1", &value);
+        // The red rule is at 26 and the green at 74.
+        assert_eq!(
+            band_points(&runs.page()),
+            ["50.0"],
+            "green {green}, red {red}"
+        );
+    }
+}
+
+/// The colour property `declarations` give `property`, when it names one of the palette's.
+fn palette_var(declarations: &str, property: &str) -> Option<String> {
+    declarations.split(';').find_map(|d| {
+        d.trim()
+            .strip_prefix(property)?
+            .strip_prefix(":var(--")?
+            .strip_suffix(')')
+            .map(str::to_owned)
+    })
+}
+
+/// The declarations of the rule in `css` whose selector list holds `selector` exactly.
+fn rule<'a>(css: &'a str, selector: &str) -> Option<&'a str> {
+    css.split('}').find_map(|chunk| {
+        let (selectors, declarations) = chunk.rsplit_once('{')?;
+        selectors
+            .split(',')
+            .any(|s| s.trim() == selector)
+            .then_some(declarations)
+    })
+}
+
+#[test]
+fn every_chart_mark_draws_in_a_colour_held_to_3_to_1_on_the_page() {
+    let runs = Runs::new();
+    runs.add("1", &run(1, Some(70.0), CONFIG_A));
+    runs.add("2", &run(2, Some(72.0), CONFIG_A));
+    runs.add("3", &run(3, Some(50.0), CONFIG_B));
+    let page = runs.page();
+    let doc = Html::parse_document(&page);
+    let css: String = select(&doc, "style")
+        .iter()
+        .flat_map(ElementRef::text)
+        .collect();
+    let mut checked = 0;
+    for mark in select(&doc, "svg line, svg polyline, svg circle, svg rect") {
+        let element = mark.value();
+        let (selector, property) = if element.name() == "rect" {
+            (".cell rect".to_owned(), "stroke")
+        } else {
+            let class = element
+                .attr("class")
+                .unwrap_or_else(|| unreachable!("a {} with no class", element.name()));
+            let property = if element.name() == "circle" {
+                "fill"
+            } else {
+                "stroke"
+            };
+            (format!(".{class}"), property)
+        };
+        let colour = rule(&css, &selector)
+            .and_then(|declarations| palette_var(declarations, property))
+            .unwrap_or_else(|| unreachable!("{selector} sets no palette {property}"));
+        assert!(
+            MARK_PAIRS.contains(&(colour.as_str(), "surface")),
+            "{selector} draws in {colour}, which no mark pair holds to 3:1 on the page"
+        );
+        checked += 1;
+    }
+    assert!(checked > 10, "only {checked} marks");
+}
+
+#[test]
+fn every_chart_description_leads_with_the_dates_it_covers() {
+    let runs = Runs::new();
+    runs.add("1", &run(1, Some(70.0), CONFIG_A));
+    runs.add("2", &run(2, Some(72.0), CONFIG_A));
+    let doc = Html::parse_document(&runs.page());
+    let labels: Vec<String> = select(&doc, "svg")
+        .iter()
+        .filter_map(|s| s.value().attr("aria-label").map(str::to_owned))
+        .collect();
+    assert_eq!(labels.len(), 4, "{labels:?}");
+    for label in &labels {
+        assert!(
+            label.starts_with("Commits dated 2026-01-01 to 2026-01-02: ")
+                || label.starts_with(
+                    "Files at the commit dated 2026-01-02, commits counted over the 90 days \
+                     before it: "
+                ),
+            "{label}"
+        );
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_run_directory_whose_name_is_not_utf8_is_refused() {
+    use std::os::unix::ffi::OsStrExt;
+    let runs = Runs::new();
+    runs.add("same", &run(1, Some(80.0), CONFIG_A));
+    let dir = runs.path().join(std::ffi::OsStr::from_bytes(b"same-\xff"));
+    std::fs::create_dir(&dir).unwrap_or_else(|e| unreachable!("mkdir: {e}"));
+    std::fs::write(
+        dir.join("measure.json"),
+        run(1, Some(80.0), CONFIG_A).to_string(),
+    )
+    .unwrap_or_else(|e| unreachable!("{e}"));
+    let got = runs.render().err().unwrap_or_default();
+    assert!(got.contains("is not a UTF-8 name"), "{got}");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_measure_json_that_is_a_link_is_refused() {
+    let runs = Runs::new();
+    let elsewhere = tempfile::tempdir().unwrap_or_else(|e| unreachable!("tempdir: {e}"));
+    let target = elsewhere.path().join("measure.json");
+    std::fs::write(&target, run(1, Some(80.0), CONFIG_A).to_string())
+        .unwrap_or_else(|e| unreachable!("{e}"));
+    let dir = runs.path().join("1");
+    std::fs::create_dir(&dir).unwrap_or_else(|e| unreachable!("mkdir: {e}"));
+    std::os::unix::fs::symlink(&target, dir.join("measure.json"))
+        .unwrap_or_else(|e| unreachable!("symlink: {e}"));
+    let got = runs.render().err().unwrap_or_default();
+    assert!(got.contains("is not a regular file"), "{got}");
 }

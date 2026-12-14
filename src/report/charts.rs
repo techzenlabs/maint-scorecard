@@ -103,6 +103,29 @@ fn date_ticks(runs: &[Run], x: &[f64], width: f64, baseline: f64) -> String {
     out
 }
 
+/// The commit dates the runs cover, `first to last`, or the one date of a single run.
+fn span(runs: &[Run]) -> String {
+    let first = runs.first().map_or("", Run::date);
+    let last = runs.last().map_or("", Run::date);
+    if first == last {
+        format!("Commits dated {first}")
+    } else {
+        format!("Commits dated {first} to {last}")
+    }
+}
+
+/// Where `v` falls between `green` (0) and `red` (1). Both differences are taken on halves when
+/// either overflows, which keeps the fraction exact enough for any finite bounds; `red` never
+/// equals `green`, which the reader refuses.
+fn fraction(v: f64, green: f64, red: f64) -> f64 {
+    let (above, width) = (v - green, red - green);
+    if above.is_finite() && width.is_finite() {
+        above / width
+    } else {
+        (v / 2.0 - green / 2.0) / (red / 2.0 - green / 2.0)
+    }
+}
+
 /// Overall score per run on a fixed 0 to 100 scale; runs without a full score get no point.
 pub fn score_chart(runs: &[Run]) -> String {
     let Frame {
@@ -116,8 +139,9 @@ pub fn score_chart(runs: &[Run]) -> String {
     let scored = runs.iter().filter(|run| run.score.is_some()).count();
     let latest = runs.last().and_then(|run| run.score);
     let label = format!(
-        "Line chart of the overall score, 0 to 100, over {} runs in {} series; {scored} runs \
-         have a score and the newest is {}. Every run is listed in the table below.",
+        "{}: line chart of the overall score, 0 to 100, over {} runs in {} series; {scored} \
+         runs have a score and the newest is {}. Every run is listed in the table below.",
+        span(runs),
         runs.len(),
         runs.last().map_or(0, |run| run.series + 1),
         latest.map_or_else(|| "none".to_owned(), |v| number(v, 1)),
@@ -194,7 +218,7 @@ pub fn band_chart(runs: &[Run], id: &str) -> String {
     let place = |run: &Run| {
         let row = run.metric(id)?;
         let v = row.value?;
-        let at = GREEN_Y - (v - row.green) * (GREEN_Y - RED_Y) / (row.red - row.green);
+        let at = GREEN_Y - fraction(v, row.green, row.red) * (GREEN_Y - RED_Y);
         Some(at.clamp(PANEL_PAD, PANEL_H - PANEL_PAD))
     };
     let measured = runs.iter().filter(|run| place(run).is_some()).count();
@@ -203,9 +227,10 @@ pub fn band_chart(runs: &[Run], id: &str) -> String {
         .and_then(|run| run.metric(id))
         .and_then(|r| r.value);
     let label = format!(
-        "Line chart of {id} per run, scaled so the lower rule is its green bound and the upper \
-         rule its red bound; {measured} of {} runs have a reading and the newest is {}. Every \
-         value is in the metric values table.",
+        "{}: line chart of {id} per run, scaled so the lower rule is its green bound and the \
+         upper rule its red bound; {measured} of {} runs have a reading and the newest is {}. \
+         Every value and its bounds are in the table after the chart.",
+        span(runs),
         runs.len(),
         shown(latest)
     );

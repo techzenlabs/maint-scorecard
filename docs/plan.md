@@ -152,11 +152,15 @@ repository, with that repository's paths in a configuration file instead of in t
 - **Contrast is a test over the palette the CSS is built from.** Text pairs, at 4.5:1 or more:
   `ink` and `ink2` on `surface` and `raised`, and each treemap label `on0` to `on4` on its fill
   `heat0` to `heat4`. Mark pairs, at 3:1 or more: `s1` on `surface` and `raised`, `ink` on
-  `surface` (the dashed rules) and `ink2` on `surface`. The palest fills are deliberately close
-  to the page (`heat0` is about 1.2:1 in light), so every treemap rectangle and legend chip is
-  outlined in `ink2`; the outline, not the fill, is what separates a cell from the page. Ratios
+  `surface` (the dashed rules), `ink2` on `surface` and `grid` on `surface` (the gridlines and
+  each metric chart's green and red rules). A second test reads the page's stylesheet and fails
+  when a line, point or rectangle in a chart draws in a colour no mark pair holds. The palest
+  fills are deliberately close to the page (`heat0` is about 1.2:1 in light), so every treemap
+  rectangle and legend chip is outlined in `ink2`; the outline, not the fill, is what separates
+  a cell from the page. Ratios
   at this commit, light then dark: `ink`/`surface` 16.6 and 15.4, `ink2`/`surface` 7.4 and 8.8,
-  `ink2`/`raised` 6.7 and 7.5, the lowest label pair 5.5 and 6.6, `s1`/`raised` 4.7 and 5.7.
+  `ink2`/`raised` 6.7 and 7.5, the lowest label pair 5.5 and 6.6, `s1`/`raised` 4.7 and 5.7,
+  `grid`/`surface` 3.4 and 3.5.
 - **The page's wording and styles are written for this tool.** The Python page was the
   reference for what to show, not for how to say it: the explanatory prose, labels, tooltips
   and stylesheet were written afresh rather than translated.
@@ -166,6 +170,11 @@ repository, with that repository's paths in a configuration file instead of in t
   bytes and parse plus every run's metric rows and configuration text.
 - **A `measure.json` is checked to be a regular file before it is opened.** Opening a named
   pipe blocks until something writes to it, so a check after the open would never be reached.
+  The check reads the entry itself, not what it links to, so a link is refused.
+- **A run directory's name must be UTF-8.** The name is shown on the page and breaks ties in
+  the run order; a lossy conversion could give two directories one name.
+- **Each metric chart carries its own table.** The table lists every run's value with the green
+  and red bounds it was drawn against, since a point's height means nothing without them.
 
 ## Slices
 

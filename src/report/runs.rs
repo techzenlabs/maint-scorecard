@@ -84,6 +84,7 @@ struct Tagged {
 struct Stored {
     rev: String,
     committed: String,
+    history_days: u32,
     #[serde(default)]
     score: Option<f64>,
     #[serde(default)]
@@ -105,6 +106,8 @@ pub struct Run {
     pub committed: String,
     /// The commit time as Unix seconds, which orders the runs.
     pub when: i64,
+    /// The history window, in days before the commit, that the files' commit counts cover.
+    pub history_days: u32,
     pub score: Option<f64>,
     pub partial_score: Option<f64>,
     pub missing: Vec<String>,
@@ -154,13 +157,14 @@ fn refuse(path: &Path, message: impl Into<String>) -> Refusal {
 }
 
 /// Read every run under `dir`, oldest commit first (then by directory name), each placed in its
-/// series. A name starting with `.` is skipped; every other entry must be a directory holding a
-/// `measure.json`.
+/// series. A name starting with `.` is skipped; every other entry must be a directory with a
+/// UTF-8 name holding a `measure.json`.
 ///
 /// # Errors
 ///
 /// Refuses a directory that cannot be listed, holds no runs or more than `limits.max_runs`, an
-/// entry that is not a run directory, and any run [`read_run`] refuses.
+/// entry that is not a run directory or whose name is not UTF-8, and any run [`read_run`]
+/// refuses.
 pub fn load(dir: &Path, limits: Limits) -> Result<Vec<Run>, Refusal> {
     let entries = std::fs::read_dir(dir).map_err(|source| Refusal::Io {
         path: dir.display().to_string(),
@@ -172,10 +176,14 @@ pub fn load(dir: &Path, limits: Limits) -> Result<Vec<Run>, Refusal> {
             path: dir.display().to_string(),
             source,
         })?;
-        let name = entry.file_name().to_string_lossy().into_owned();
-        if name.starts_with('.') {
+        let raw = entry.file_name();
+        if raw.as_encoded_bytes().first() == Some(&b'.') {
             continue;
         }
+        // A lossy conversion could give two directories one name, and the name orders runs.
+        let Ok(name) = raw.into_string() else {
+            return Err(refuse(&entry.path(), "is not a UTF-8 name"));
+        };
         if found.len() >= usize::try_from(limits.max_runs).unwrap_or(usize::MAX) {
             return Err(refuse(
                 dir,
@@ -214,8 +222,9 @@ pub fn load(dir: &Path, limits: Limits) -> Result<Vec<Run>, Refusal> {
 ///
 /// # Errors
 ///
-/// Refuses a missing or oversized file, JSON that does not parse, a `format` this build does
-/// not read, a malformed field, a duplicated metric id and a band with no width.
+/// Refuses a missing, oversized or non-regular file (a link included), JSON that does not
+/// parse, a `format` this build does not read, a malformed field, a duplicated metric id and a
+/// band with no width.
 pub fn read_run(dir: &Path, name: String, max_bytes: u64) -> Result<Run, Refusal> {
     let path = dir.join(MEASURE_FILE);
     let bytes = read_capped(&path, max_bytes)?;
@@ -243,6 +252,7 @@ pub fn read_run(dir: &Path, name: String, max_bytes: u64) -> Result<Run, Refusal
         rev: stored.rev,
         committed: stored.committed,
         when,
+        history_days: stored.history_days,
         score: stored.score,
         partial_score: stored.partial_score,
         missing: stored.missing,
@@ -279,8 +289,9 @@ fn read_capped(path: &Path, max_bytes: u64) -> Result<Vec<u8>, Refusal> {
         path: path.display().to_string(),
         source,
     };
-    // Checked before the open: opening a named pipe blocks until a writer appears.
-    if !std::fs::metadata(path).map_err(io)?.is_file() {
+    // Checked before the open: opening a named pipe blocks until a writer appears. The link
+    // itself is examined, so a link to a pipe or to a file elsewhere is refused too.
+    if !std::fs::symlink_metadata(path).map_err(io)?.is_file() {
         return Err(refuse(path, "is not a regular file"));
     }
     let file = File::open(path).map_err(io)?;

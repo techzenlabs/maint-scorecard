@@ -159,13 +159,14 @@ pub fn describe(cell: &Cell) -> String {
     )
 }
 
-/// The treemap as one SVG: boxes laid out first, then the rectangles inside each box.
-pub fn treemap(groups: &[(String, Vec<Cell>)]) -> String {
+/// The treemap as one SVG: boxes laid out first, then the rectangles inside each box. `window`
+/// leads the description: the commit and the days its commit counts cover, already escaped.
+pub fn treemap(groups: &[(String, Vec<Cell>)], window: &str) -> String {
     let (w, h) = (1032.0, 520.0);
     let mut out = format!(
-        "<svg role=\"img\" aria-label=\"Treemap of sized files grouped by directory, rectangle \
-         size from nonblank lines and colour from commits in the history window. Every rectangle \
-         is listed in the table below.\" viewBox=\"0 0 {w} {h}\">"
+        "<svg role=\"img\" aria-label=\"{window}: treemap of sized files grouped by directory, \
+         rectangle size from nonblank lines and colour from commits in that window. Every \
+         rectangle is listed in the table below.\" viewBox=\"0 0 {w} {h}\">"
     );
     let areas: Vec<f64> = groups.iter().map(|(_, c)| as_f64(total(c))).collect();
     for (index, (gx, gy, gw, gh)) in squarify(&areas, (0.0, 0.0, w, h)) {
@@ -252,8 +253,9 @@ fn ticks(max: f64) -> Vec<f64> {
 }
 
 /// Log-log scatter, commits on x and nonblank lines on y. When the run's configuration sets a
-/// large-file threshold, a dashed horizontal rule is drawn at it.
-pub fn scatter(points: &[&FileRow], large: Option<i64>) -> String {
+/// large-file threshold, a dashed horizontal rule is drawn at it. `window` leads the
+/// description, as for [`treemap`].
+pub fn scatter(points: &[&FileRow], large: Option<i64>, window: &str) -> String {
     let plane = Plane {
         xmax: points
             .iter()
@@ -262,9 +264,9 @@ pub fn scatter(points: &[&FileRow], large: Option<i64>) -> String {
         ymax: points.iter().map(|f| as_f64(f.lines)).fold(100.0, f64::max),
     };
     let mut out = format!(
-        "<svg role=\"img\" aria-label=\"Scatter plot of {} files, commits in the history window \
-         across and nonblank lines up, both axes logarithmic. Every plotted file is listed in the \
-         table below.\" viewBox=\"0 0 {W} {H}\">",
+        "<svg role=\"img\" aria-label=\"{window}: scatter plot of {} files, commits in that \
+         window across and nonblank lines up, both axes logarithmic. Every plotted file is listed \
+         in the table below.\" viewBox=\"0 0 {W} {H}\">",
         points.len()
     );
     out.push_str(&plane.axes());

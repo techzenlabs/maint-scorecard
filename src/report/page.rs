@@ -34,7 +34,7 @@ margin-block:.5rem}\
 vertical-align:middle;border:1px solid var(--ink2)}\
 svg{display:block;width:100%;height:auto}\
 svg text{fill:var(--ink2);font-size:11px}\
-.guide{stroke:var(--rule)}\
+.guide{stroke:var(--grid)}\
 .trend{fill:none;stroke:var(--s1);stroke-width:2.25;stroke-linejoin:round}\
 .point{fill:var(--s1);stroke:var(--surface);stroke-width:1.5}\
 .series-start,.limit{stroke:var(--ink);stroke-dasharray:5 3}\
@@ -53,8 +53,8 @@ pub fn render(runs: &[Run]) -> String {
     let mut out = head(runs, latest);
     out.push_str(&summary(runs, latest));
     out.push_str(&score_section(runs));
-    out.push_str(&latest_metrics(runs, latest, &ids));
     out.push_str(&bands_section(runs, &ids));
+    out.push_str(&latest_metrics(runs, latest, &ids));
     out.push_str(&files_section(latest));
     out.push_str(&series_section(runs));
     out + "</main></body></html>\n"
@@ -311,13 +311,39 @@ fn band_figure(runs: &[Run], id: &str) -> String {
             r.weight
         )
     });
+    let rows: Vec<Vec<String>> = runs
+        .iter()
+        .rev()
+        .filter_map(|run| {
+            let row = run.metric(id)?;
+            Some(vec![
+                esc(run.date()),
+                format!("<code>{}</code>", esc(&run.name)),
+                shown(row.value),
+                number(row.green, 3),
+                number(row.red, 3),
+            ])
+        })
+        .collect();
     format!(
         "<figure><figcaption><code>{}</code> {}<br><small>newest {}{bounds}</small>\
-         </figcaption>{}</figure>",
+         </figcaption>{}<details><summary>Values and bounds per run</summary>{}</details>\
+         </figure>",
         esc(id),
         definition(id),
         shown(latest.and_then(|r| r.value)),
-        charts::band_chart(runs, id)
+        charts::band_chart(runs, id),
+        table(
+            &format!("<code>{}</code> per run (newest at the top)", esc(id)),
+            &[
+                ("commit date", false),
+                ("run", false),
+                ("value", true),
+                ("green", true),
+                ("red", true),
+            ],
+            &rows,
+        )
     )
 }
 
@@ -329,31 +355,22 @@ fn bands_section(runs: &[Run], ids: &[String]) -> String {
          whatever the metric's unit. Values outside the bounds are pinned to a margin just past \
          the nearer rule. Lower is better for all metrics, so a falling line is an \
          improvement. The line stops at a series boundary and at any run without a reading for \
-         that metric.</p><div class=\"panels\">",
+         that metric. Under each panel, its values and the bounds each run used.</p>\
+         <div class=\"panels\">",
     );
     for id in ids {
         out.push_str(&band_figure(runs, id));
     }
-    out.push_str("</div>");
-    let mut head: Vec<(&str, bool)> = vec![("commit date", false), ("run", false)];
-    let escaped: Vec<String> = ids
-        .iter()
-        .map(|id| format!("<code>{}</code>", esc(id)))
-        .collect();
-    head.extend(escaped.iter().map(|id| (id.as_str(), true)));
-    let rows: Vec<Vec<String>> = runs
-        .iter()
-        .rev()
-        .map(|run| {
-            let mut row = vec![esc(run.date()), format!("<code>{}</code>", esc(&run.name))];
-            row.extend(
-                ids.iter()
-                    .map(|id| shown(run.metric(id).and_then(|r| r.value))),
-            );
-            row
-        })
-        .collect();
-    out + &table("Metric values per run (newest at the top)", &head, &rows) + "</section>"
+    out + "</div></section>"
+}
+
+/// What the file pictures cover, escaped: the run's commit date and its history window.
+fn window(latest: &Run) -> String {
+    format!(
+        "Files at the commit dated {}, commits counted over the {} days before it",
+        esc(latest.date()),
+        latest.history_days
+    )
 }
 
 fn files_section(latest: &Run) -> String {
@@ -385,7 +402,7 @@ fn files_section(latest: &Run) -> String {
          weighted by line count. Each rectangle's tooltip gives its figures.</p>{}{}{}</section>",
         files::OWN_CELLS,
         files::legend(),
-        files::treemap(&groups),
+        files::treemap(&groups, &window(latest)),
         table(
             &format!("All {} treemap rectangles, box by box", cells.len()),
             &[
@@ -426,7 +443,7 @@ fn scatter_section(latest: &Run) -> String {
         points.len(),
         files::SCATTER_POINTS,
         files::unplottable(&latest.files),
-        files::scatter(&points, latest.large_file_lines()),
+        files::scatter(&points, latest.large_file_lines(), &window(latest)),
         table(
             "Plotted files, highest lines times commits first",
             &[("file", false), ("commits", true), ("nonblank lines", true)],
